@@ -12,7 +12,7 @@ if (EXISTS ${picoVscode})
     include(${picoVscode})
 endif()
 # ====================================================================================
-cmake_minimum_required(VERSION 3.13)
+cmake_minimum_required(VERSION 3.22)
 set(PICO_BOARD_HEADER_DIRS ${CMAKE_CURRENT_LIST_DIR}/boards )
 set(PICO_PLATFORM "rp2350" CACHE STRING "Chip type")
 #set(PICO_PLATFORM "rp2040" CACHE STRING "Chip type")
@@ -21,20 +21,18 @@ set(PICO_PLATFORM "rp2350" CACHE STRING "Chip type")
 #set(PICO_BOARD "murmulator2" CACHE STRING "Board type")
 set(PICO_BOARD "waveshare_rp2350_pizero" CACHE STRING "Board type")
 
-option(USB_HID "USB keyboard on the native USB port (TinyUSB host)" OFF)
 if(${PICO_BOARD} MATCHES "waveshare_rp2350_pizero")
     # Waveshare RP2350-PiZero (z0p2): RP2350B, 16 MB flash, HDMI on GPIO32..39,
     # sound through an I2S module (PCM5102A) on GP10..12, USB keyboard.
     set(PICO_FLASH_SIZE_BYTES 16777216 CACHE STRING "" FORCE)
     set(HDMI ON CACHE BOOL "Enable HDMI display" FORCE)
-    set(USB_HID ON CACHE BOOL "USB keyboard on the native USB port (TinyUSB host)" FORCE)
-endif()
-if(${PICO_BOARD} MATCHES "olimex-pico-pc")
-    set(USB_HID ON CACHE BOOL "USB keyboard on the native USB port (TinyUSB host)" FORCE)
 endif()
 include(pico_sdk_import.cmake)
 
 project(lynx C CXX ASM)
+# one place for the version: menu footer (PICO_PROGRAM_VERSION_STRING),
+# binary info and the output file name
+set(PICO_LYNX_VERSION "2.2.0")
 
 option(I2S "Enable I2S sound" OFF)
 option(I2S_CS4334 "Enable I2S CS4334 sound" OFF)
@@ -65,19 +63,13 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_C_FLAGS   "${CMAKE_C_FLAGS} -funroll-loops -ffast-math -feliminate-unused-debug-types -ffunction-sections -fdata-sections -Ofast")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -funroll-loops -fno-rtti -ffast-math -feliminate-unused-debug-types -ffunction-sections -fdata-sections -Ofast")
 
-set(OUTPUT_DIR "${CMAKE_SOURCE_DIR}/bin/${CMAKE_BUILD_TYPE}")
+set(OUTPUT_DIR "${CMAKE_SOURCE_DIR}/bin/${PICO_PLATFORM}/${CMAKE_BUILD_TYPE}")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
 pico_sdk_init()
 
 add_subdirectory(drivers/audio)
-
-add_subdirectory(drivers/ps2kbd)
-add_subdirectory(drivers/nespad)
-add_subdirectory(drivers/fatfs)
-add_subdirectory(drivers/sdcard)
-add_subdirectory(drivers/psram)
 
 add_subdirectory(drivers/vga-nextgen)
 add_subdirectory(drivers/st7789)
@@ -113,6 +105,12 @@ else()
     if (m1p2launcher)
 		pico_set_linker_script(${PROJECT_NAME} "${CMAKE_SOURCE_DIR}/memmap.ld")
 	endif()
+	# The flash setup of pico-386, as pico-gameboy: the bootrom finds a
+	# working read mode (no embedded boot2), main() sets QE and quad XIP,
+	# clocks.c keeps the boot flash timing at any clk_sys.
+	add_subdirectory(drivers/flash-config)
+	target_link_libraries(${PROJECT_NAME} PRIVATE flash-config)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE PICO_EMBED_XIP_SETUP=0)
 	if ( ${PICO_BOARD} MATCHES "murmulator2")
 		SET(BUILD_NAME "m2p2-${PROJECT_NAME}")
 	elseif ( ${PICO_BOARD} MATCHES "olimex-pico-pc")
@@ -133,10 +131,27 @@ pico_set_program_name(lynx "Atari Lynx emulator by xrip for Waveshare RP2350-PiZ
 else()
 pico_set_program_name(lynx "Atari Lynx emulator by xrip for MURMULATOR 1.x board")
 endif()
-pico_set_program_version(lynx "2.1.3")
+pico_set_program_version(lynx "${PICO_LYNX_VERSION}")
 
-#include_directories()
-include_directories(${PROJECT_NAME} PRIVATE src src/oswan)
+target_include_directories(${PROJECT_NAME} PRIVATE src)
+
+# Common (the pico-launcher submodule) owns the shared FATFS, SD, keyboard,
+# gamepad (NES, I2C, USB) and USB drivers and the file browser.  The emulator
+# keeps its own renderer, audio, clocks and cartridge loader.
+if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/launcher/src/resident_keyboard.h")
+	message(FATAL_ERROR "Initialize/update the pico-launcher submodule (git submodule update --init launcher)")
+endif()
+# LAUNCHER_FOLLOW_MAIN (ON): configure checks out the current pico-launcher
+# main in launcher/; OFF: the commit recorded here (releases, edits in launcher/).
+include("${CMAKE_CURRENT_SOURCE_DIR}/launcher/cmake/LauncherFollowMain.cmake" OPTIONAL
+        RESULT_VARIABLE launcher_follow_main)
+if (launcher_follow_main) # an older launcher revision has no such module
+	ch_launcher_follow_main("${CMAKE_CURRENT_SOURCE_DIR}/launcher")
+endif()
+add_subdirectory(launcher EXCLUDE_FROM_ALL)
+string(REGEX MATCH "^[^-]+" launcher_profile "${BUILD_NAME}")
+ch_launcher_add_common(lynx_common PROFILE "${launcher_profile}" HID ON)
+target_link_libraries(${PROJECT_NAME} PRIVATE lynx_common)
 
 IF(TFT)
 	target_link_libraries(${PROJECT_NAME} PRIVATE st7789)
@@ -144,27 +159,32 @@ IF(TFT)
 	SET(BUILD_NAME "${BUILD_NAME}-TFT")
 	IF(ILI9341)
 		SET(BUILD_NAME "${BUILD_NAME}-ILI9341")
+		set(launcher_video TFT-ILI9341)
 		target_compile_definitions(${PROJECT_NAME} PRIVATE ILI9341)
 	ELSE()
 		SET(BUILD_NAME "${BUILD_NAME}-ST7789")
+		set(launcher_video TFT-ST7789)
 	ENDIF()
 ELSEIF(HDMI)
 	target_link_libraries(${PROJECT_NAME} PRIVATE hdmi)
 	target_compile_definitions(${PROJECT_NAME} PRIVATE HDMI)
 	SET(BUILD_NAME "${BUILD_NAME}-HDMI")
+	set(launcher_video HDMI)
 ELSEIF(TV)
 	target_compile_definitions(${PROJECT_NAME} PRIVATE TV)
 	target_link_libraries(${PROJECT_NAME} PRIVATE tv)
 	SET(BUILD_NAME "${BUILD_NAME}-TV")
+	set(launcher_video TV)
 ELSEIF(SOFTTV)
 	target_compile_definitions(${PROJECT_NAME} PRIVATE SOFTTV)
 	target_link_libraries(${PROJECT_NAME} PRIVATE tv-software)
 	SET(BUILD_NAME "${BUILD_NAME}-TV-SOFT")
+	set(launcher_video TV-SOFT)
 ELSE()
-
 	target_compile_definitions(${PROJECT_NAME} PRIVATE VGA)
 	target_link_libraries(${PROJECT_NAME} PRIVATE vga-nextgen)
 	SET(BUILD_NAME "${BUILD_NAME}-VGA")
+	set(launcher_video VGA)
 ENDIF()
 
 IF(NOT I2S)
@@ -177,19 +197,16 @@ ELSE()
 	SET(BUILD_NAME "${BUILD_NAME}-I2S-TDA1387")
 ENDIF()
 
+SET(BUILD_NAME "${BUILD_NAME}-${PICO_LYNX_VERSION}")
+
 set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${BUILD_NAME}")
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
 		graphics
 		audio
 
-		nespad
-		sdcard
-		ps2kbd
-		fatfs
-		psram
-
 		pico_runtime
+		pico_rand
         pico_stdlib
         pico_multicore
         hardware_dma
@@ -201,21 +218,28 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
         hardware_pwm
         hardware_flash
 
-#		tinyusb_board
+		tinyusb_board
 )
 
-if (USB_HID)
-	# USB keyboard on the native USB port (TinyUSB host, src/hid_app.cpp):
-	# Olimex PICO-PC and Waveshare RP2350-PiZero. PS/2 keeps working too.
-	target_compile_definitions(${PROJECT_NAME} PRIVATE KBDUSB)
-	target_link_libraries(${PROJECT_NAME} PRIVATE tinyusb_host)
-else()
-	target_link_libraries(${PROJECT_NAME} PRIVATE tinyusb_device)
-endif()
-
 target_link_options(${PROJECT_NAME} PRIVATE -Xlinker --print-memory-usage --data-sections --function-sections)
-#add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-#		COMMAND arm-none-eabi-size --format=berkeley "../bin/Debug/${BUILD_NAME}.elf")
+# The built-in LED shows the SD card and flash erase/program work
+# (src/activity_led.c); XIP reads do not touch it.
+target_link_options(${PROJECT_NAME} PRIVATE
+	-Wl,--wrap=disk_initialize -Wl,--wrap=disk_read -Wl,--wrap=disk_write -Wl,--wrap=disk_ioctl
+	-Wl,--wrap=flash_range_erase -Wl,--wrap=flash_range_program)
+# The launcher's application ABI; the normal P1/P2 UF2 contains a board/video-
+# matched, independently linked Resident (2 MiB is the minimum flash capacity
+# for the packed image).
+if (m1p2launcher AND NOT PICO_PLATFORM STREQUAL "rp2040")
+	ch_launcher_add_application_abi(${PROJECT_NAME} LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/memmap.ld")
+elseif (PICO_PLATFORM MATCHES "^(rp2040|rp2350(-arm-s)?)$")
+	ch_launcher_add_application_abi(${PROJECT_NAME} EMBED_RESIDENT)
+	ch_launcher_add_resident(lynx_resident INSTALLABLE
+		PROFILE "${launcher_profile}" VIDEO "${launcher_video}" HID ON FLASH_KIB 2048)
+	ch_launcher_embed_resident(${PROJECT_NAME} lynx_resident)
+else()
+	ch_launcher_add_application_abi(${PROJECT_NAME})
+endif()
 
 pico_enable_stdio_uart(${PROJECT_NAME} 0)
 pico_enable_stdio_usb(${PROJECT_NAME} 0)

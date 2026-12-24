@@ -1,4 +1,5 @@
 #include "graphics.h"
+#include "fast_mem.h"
 #include "hardware/clocks.h"
 #include "stdbool.h"
 #include "hardware/structs/pll.h"
@@ -48,6 +49,32 @@ static uint graphics_buffer_width = 0;
 static uint graphics_buffer_height = 0;
 static int graphics_buffer_shift_x = 0;
 static int graphics_buffer_shift_y = 0;
+static volatile enum graphics_scale_t graphics_scale = GRAPHICS_SCALE_3X;
+static volatile uint8_t gray_lines = 0; // GRAPHICS_GRAY_* (2x and 3x)
+static volatile uint8_t gray_level = 1; // 0..3: one RGB222 step per channel
+
+// source row shown on a screen line, -1 outside the picture; a table (no
+// division in the IRQ: RP2040 divides in the flash)
+static int16_t line_row[480];
+static int line_row_h = -1, line_row_scale = -1;
+
+static void line_rows_update(void) {
+    const int h = graphics_buffer_height;
+    if (h == line_row_h && (int)graphics_scale == line_row_scale) return;
+    /* Lynx: Full is 4x (640x408), the aspect kept; the top on an even line,
+     * so the window starts at a whole backplane cell row (3x: 43) */
+    const int k = graphics_scale == GRAPHICS_SCALE_2X ? 2 : graphics_scale == GRAPHICS_SCALE_3X ? 3 : 4;
+    for (int line = 0; line < 480; line++) {
+        const int r = line - (480 - k * h) / 4 * 2;
+        line_row[line] = r < 0 || r >= k * h ? -1 : r / k;
+    }
+    line_row_h = h;
+    line_row_scale = (int)graphics_scale;
+}
+
+static inline __attribute__((always_inline)) int scaled_row(const int line) {
+    return line < 480 ? line_row[line] : -1;
+}
 
 static bool is_flash_line = false;
 static bool is_flash_frame = false;
@@ -63,11 +90,21 @@ static uint text_buffer_height = 0;
 
 static uint16_t txt_palette[16];
 
+#define OVERLAY_BAR_Y 228
+#define OVERLAY_TEXT_Y 230
+#define OVERLAY_TEXT_MAX 52
+static char overlay_text[2][OVERLAY_TEXT_MAX + 1];
+static uint8_t overlay_text_len[2];
+static volatile uint8_t overlay_text_index = 0;
+static volatile bool overlay_enabled = false;
+
 //буфер 2К текстовой палитры для быстрой работы
 static uint16_t* txt_palette_fast = NULL;
 //static uint16_t txt_palette_fast[256*4];
 
 enum graphics_mode_t graphics_mode;
+volatile uint32_t graphics_frame_count = 0;
+
 
 void __time_critical_func() dma_handler_VGA() {
     dma_hw->ints0 = 1u << dma_chan_ctrl;
@@ -83,6 +120,8 @@ void __time_critical_func() dma_handler_VGA() {
     }
 
     if (screen_line >= N_lines_visible) {
+        // the vertical blank begins; the buffer is latched at line 0
+        if (screen_line == N_lines_visible) graphics_frame_count++;
         //заполнение цветом фона
         if (screen_line == N_lines_visible | screen_line == N_lines_visible + 3) {
             uint32_t* output_buffer_32bit = lines_pattern[2 + (screen_line & 1)];
@@ -110,16 +149,150 @@ void __time_critical_func() dma_handler_VGA() {
     int y, line_number;
 
     uint32_t* * output_buffer = &lines_pattern[2 + (screen_line & 1)];
+    /* The Lynx picture and the overlay skip the lines that repeat the
+     * previous buffer, so a drawn line is shown on 2 (2x, overlay), 3 (3x)
+     * or 3..4 (Full) screen lines. Picking the buffer by the parity of the
+     * screen line then draws into the buffer still on the screen whenever a
+     * run is even (always in 2x, on the 4-line rows in Full): its bg fill
+     * runs ahead of the DMA and the rest of that line comes out black.
+     * Alternate the two buffers per drawn line instead. */
+    static uint32_t drawn_buffer = 0;
+#define NEXT_DRAWN_BUFFER() (output_buffer = &lines_pattern[2 + (drawn_buffer ^= 1)])
+
+    const int overlay_y = screen_line >> 1;
+    if (overlay_enabled && graphics_mode == GRAPHICSMODE_DEFAULT && overlay_y >= OVERLAY_BAR_Y) {
+        if (screen_line & 1) return;
+        NEXT_DRAWN_BUFFER();
+        uint16_t* const dst = (uint16_t*)((uint8_t*)*output_buffer + shift_picture);
+        /* 255 is the screen border colour on HDMI / TV; on VGA the border is
+         * bg_color and palette[255] is just a palette entry (light): use
+         * the border colour, as the other drivers do */
+        const uint16_t bg = (uint16_t)bg_color[0], fg = palette[0][GRAPHICS_OSD_FG];
+        for (int x = 0; x < visible_line_size; ++x) dst[x] = bg;
+        if (overlay_y >= OVERLAY_TEXT_Y && overlay_y < OVERLAY_TEXT_Y + 8) {
+            const uint8_t index = overlay_text_index;
+            const char* const str = overlay_text[index];
+            const int len = overlay_text_len[index];
+            const int x0 = (visible_line_size - len * 6) / 2;
+            for (int c = 0; c < len; ++c) {
+                uint8_t bits = font_6x8[(uint8_t)str[c] * 8 + (overlay_y - OVERLAY_TEXT_Y)];
+                for (int x = 0; x < 6; ++x, bits >>= 1)
+                    if (bits & 1) dst[x0 + c * 6 + x] = fg;
+            }
+        }
+        dma_channel_set_read_addr(dma_chan_ctrl, output_buffer, false);
+        return;
+    }
+
+    if (graphics_mode == GRAPHICSMODE_DEFAULT) {
+        /* Lynx picture on 640x480: 2x, 3x or 4x (Full).
+         * A screen line that shows the same source row as the previous one
+         * keeps the previous line buffer (no new DMA address). */
+        const int row = scaled_row(screen_line);
+        /* gray lines: the last screen line of a source row (horizontal) and
+         * the last pixel of a source pixel (vertical) are drawn in grey */
+        const uint8_t gray = graphics_scale == GRAPHICS_SCALE_STRETCH ? 0 : gray_lines;
+        const bool gray_row = (gray & GRAPHICS_GRAY_HORIZONTAL) && row >= 0 && scaled_row(screen_line + 1) != row;
+        const bool gray_col = (gray & GRAPHICS_GRAY_VERTICAL) != 0;
+        const uint8_t gray_wire = (uint8_t)(palette16_mask | (gray_level & 3u) * 0x15u);
+        const uint8_t* const cells = backplane_cells;
+        if (cells) {
+            /* with the backplane a new cell row begins on every second line */
+            if (screen_line > 0 && (screen_line & 1) && row == scaled_row(screen_line - 1) && !gray_row) return;
+            NEXT_DRAWN_BUFFER();
+            const uint8_t* bp = cells + (screen_line >> 1) * BACKPLANE_W;
+            const uint32_t p_i = (((row < 0 ? screen_line : row) & is_flash_line) + (frame_number & is_flash_frame)) & 1;
+            const uint16_t* current_palette = palette[p_i];
+            volatile uint8_t* out = (uint8_t *)*output_buffer + shift_picture; // no memset calls
+            const int w = graphics_buffer_width;
+            const int k = graphics_scale == GRAPHICS_SCALE_2X ? 2 : 3;
+            const int left = row < 0 ? BACKPLANE_W : (BACKPLANE_W - k * w / 2) / 2; // in cells
+            for (int u = 0; u < left; u++) {
+                const uint8_t c = (uint8_t)current_palette[bp[u]];
+                *out++ = c;
+                *out++ = c;
+            }
+            if (row >= 0) {
+                const uint8_t* src = input_buffer + row * w;
+                if (gray_row) {
+                    fast_memset((uint8_t *)out, gray_wire, k * w);
+                    out += k * w;
+                }
+                else if (gray_col) {
+                    for (int x = 0; x < w; x++) {
+                        const uint8_t c = (uint8_t)current_palette[src[x]];
+                        for (int i = k - 1; i--;) *out++ = c;
+                        *out++ = gray_wire;
+                    }
+                }
+                else {
+                    for (int x = 0; x < w; x++) {
+                        const uint8_t c = (uint8_t)current_palette[src[x]];
+                        for (int i = k; i--;) *out++ = c;
+                    }
+                }
+                for (int u = BACKPLANE_W - left; u < BACKPLANE_W; u++) {
+                    const uint8_t c = (uint8_t)current_palette[bp[u]];
+                    *out++ = c;
+                    *out++ = c;
+                }
+            }
+            dma_channel_set_read_addr(dma_chan_ctrl, output_buffer, false);
+            return;
+        }
+        if (row < 0) {
+            dma_channel_set_read_addr(dma_chan_ctrl, &lines_pattern[0], false);
+            return;
+        }
+        if (screen_line > 0 && row == scaled_row(screen_line - 1) && !gray_row) return;
+        NEXT_DRAWN_BUFFER();
+
+        const int w = graphics_buffer_width;
+        const int line_bytes = visible_line_size * 2; // 640 pixels, one byte each
+        const int k = graphics_scale == GRAPHICS_SCALE_2X ? 2
+                    : graphics_scale == GRAPHICS_SCALE_3X ? 3 : line_bytes / w;
+        const int left = (line_bytes - k * w) / 2;
+        uint8_t* dst = (uint8_t *)*output_buffer + shift_picture;
+        const uint32_t p_i = ((row & is_flash_line) + (frame_number & is_flash_frame)) & 1;
+        const uint32_t color32 = bg_color[p_i];
+        uint32_t* dst32 = (uint32_t *)dst;
+        for (int i = line_bytes / 4; i--;) *dst32++ = color32;
+
+        uint16_t* current_palette = palette[p_i];
+        const uint8_t* src = input_buffer + row * w;
+        volatile uint8_t* out = dst + left; // volatile: no memset calls (in the flash)
+        if (gray_row) {
+            fast_memset((uint8_t *)out, gray_wire, k * w);
+            out += k * w;
+        }
+        else if (gray_col) {
+            for (int x = 0; x < w; x++) {
+                const uint8_t c = (uint8_t)current_palette[src[x]];
+                for (int i = k - 1; i--;) *out++ = c;
+                *out++ = gray_wire;
+            }
+        }
+        else {
+            for (int x = 0; x < w; x++) {
+                const uint8_t c = (uint8_t)current_palette[src[x]];
+                for (int i = k; i--;) *out++ = c;
+            }
+        }
+        dma_channel_set_read_addr(dma_chan_ctrl, output_buffer, false);
+        return;
+    }
+
     switch (graphics_mode) {
         case CGA_160x200x16:
         case CGA_320x200x4:
         case CGA_640x200x2:
         case TGA_320x200x16:
         case EGA_320x200x16x4:
+        case VGA_320x200x256x4:
         case GRAPHICSMODE_DEFAULT:
-            line_number = screen_line / 2;
-            if (screen_line % 2) return;
-            y = screen_line / 4 - graphics_buffer_shift_y;
+        line_number = screen_line / 2;
+        if (screen_line % 3) return;
+        y = screen_line / 3 - graphics_buffer_shift_y;
             break;
 
         case TEXTMODE_160x100:
@@ -206,11 +379,12 @@ void __time_critical_func() dma_handler_VGA() {
     // uint8_t* vbuf8=vbuf+(line*g_buf_width/2); //4bit buf
     //uint8_t* vbuf8=vbuf+(line*g_buf_width/4); //2bit buf
     //uint8_t* vbuf8=vbuf+((line&1)*8192+(line>>1)*g_buf_width/4);
-    uint8_t* input_buffer_8bit = input_buffer + y / 2 * 80 + (y & 1) * 8192;
+    uint8_t* input_buffer_8bit = input_buffer + y * graphics_buffer_width;
+
 
     //output_buffer = &lines_pattern[2 + ((line_number) & 1)];
 
-    uint16_t* output_buffer_16bit = (uint16_t *)(*output_buffer);
+    uint16_t* output_buffer_16bit = (uint16_t *)*output_buffer;
     output_buffer_16bit += shift_picture / 2; //смещение началы вывода на размер синхросигнала
 
     //    g_buf_shx&=0xfffffffe;//4bit buf
@@ -240,86 +414,56 @@ void __time_critical_func() dma_handler_VGA() {
 
 
     int width = MIN((visible_line_size - ((graphics_buffer_shift_x > 0) ? (graphics_buffer_shift_x) : 0)), max_width);
-    if (width < 0) return; // TODO: detect a case
+    // if (width < 0) return; // TODO: detect a case
 
     // Индекс палитры в зависимости от настроек чередования строк и кадров
     uint16_t* current_palette = palette[(y & is_flash_line) + (frame_number & is_flash_frame) & 1];
 
     uint8_t* output_buffer_8bit;
     switch (graphics_mode) {
-        case CGA_640x200x2:
-            output_buffer_8bit = (uint8_t *)output_buffer_16bit;
-        //1bit buf
-            for (int x = width / 4; x--;) {
-                *output_buffer_8bit++ = current_palette[*input_buffer_8bit >> 7 & 1];
-                *output_buffer_8bit++ = current_palette[*input_buffer_8bit >> 6 & 1];
-                *output_buffer_8bit++ = current_palette[*input_buffer_8bit >> 5 & 1];
-                *output_buffer_8bit++ = current_palette[*input_buffer_8bit >> 4 & 1];
-                *output_buffer_8bit++ = current_palette[*input_buffer_8bit >> 3 & 1];
-                *output_buffer_8bit++ = current_palette[*input_buffer_8bit >> 2 & 1];
-                *output_buffer_8bit++ = current_palette[*input_buffer_8bit >> 1 & 1];
-                *output_buffer_8bit++ = current_palette[*input_buffer_8bit >> 0 & 1];
-                input_buffer_8bit++;
-            }
-            break;
-        case CGA_320x200x4:
-            //2bit buf
-            for (int x = width / 4; x--;) {
-                *output_buffer_16bit++ = current_palette[*input_buffer_8bit >> 6 & 3];
-                *output_buffer_16bit++ = current_palette[*input_buffer_8bit >> 4 & 3];
-                *output_buffer_16bit++ = current_palette[*input_buffer_8bit >> 2 & 3];
-                *output_buffer_16bit++ = current_palette[*input_buffer_8bit >> 0 & 3];
-                input_buffer_8bit++;
-            }
-            break;
-        case CGA_160x200x16:
-            //4bit buf
-            for (int x = width / 4; x--;) {
-                *output_buffer_16bit++ = current_palette[*input_buffer_8bit >> 4 & 15];
-                *output_buffer_16bit++ = current_palette[*input_buffer_8bit >> 4 & 15];
-                *output_buffer_16bit++ = current_palette[*input_buffer_8bit & 15];
-                *output_buffer_16bit++ = current_palette[*input_buffer_8bit & 15];
-                input_buffer_8bit++;
-            }
-            break;
-        case TGA_320x200x16:
-            //4bit buf
-            input_buffer_8bit = input_buffer + (y & 3) * 8192 + y / 4 * 160;
-            for (int x = width / 2; x--;) {
-                *output_buffer_16bit++ = current_palette[*input_buffer_8bit >> 4 & 15];
-                *output_buffer_16bit++ = current_palette[*input_buffer_8bit & 15];
-                input_buffer_8bit++;
-            }
-            break;
-        case EGA_320x200x16x4: {
-            input_buffer_8bit = input_buffer + y * 40;
-            for (int x = 0; x < 40; x++) {
-                for (int bit = 7; bit--;) {
-                    uint8_t color = *input_buffer_8bit >> bit & 1;
-                    color |= (*(input_buffer_8bit + 16000) >> bit & 1) << 1;
-                    color |= (*(input_buffer_8bit + 32000) >> bit & 1) << 2;
-                    color |= (*(input_buffer_8bit + 48000) >> bit & 1) << 3;
-                    *output_buffer_16bit++ = current_palette[color];
-                }
-                input_buffer_8bit++;
-            }
-            break;
-        }
-        // Это только для sega
         case GRAPHICSMODE_DEFAULT:
-            input_buffer_8bit = input_buffer + y * width;
-            for (int i = width; i--;) {
-                *output_buffer_16bit++ = current_palette[*input_buffer_8bit];
-                *output_buffer_16bit++ = current_palette[*input_buffer_8bit++];
+            output_buffer_8bit = (uint8_t *)output_buffer_16bit;
+            for(int m = 1+(screen_line % 3 == 0 ? 0 : 0); m--;) {
+                for (int i = width; i--;) {
+                    //*output_buffer_16bit++=current_palette[*input_buffer_8bit++];
+                    // *output_buffer_16bit++ = current_palette[*input_buffer_8bit];
+                    *output_buffer_8bit++ = current_palette[*input_buffer_8bit];
+                    *output_buffer_8bit++ = current_palette[*input_buffer_8bit];
+                    *output_buffer_8bit++ = current_palette[*input_buffer_8bit++];
+                }
             }
             break;
-
+        case VGA_320x200x256x4:
+            input_buffer_8bit = input_buffer + y * (width / 4);
+            for (int x = width / 2; x--;) {
+                //*output_buffer_16bit++=current_palette[*input_buffer_8bit++];
+                *output_buffer_16bit++ = current_palette[*input_buffer_8bit];
+                *output_buffer_16bit++ = current_palette[*(input_buffer_8bit + 16000)];
+                *output_buffer_16bit++ = current_palette[*(input_buffer_8bit + 32000)];
+                *output_buffer_16bit++ = current_palette[*(input_buffer_8bit + 48000)];
+                *input_buffer_8bit++;
+            }
+            break;
         default:
             break;
     }
     dma_channel_set_read_addr(dma_chan_ctrl, output_buffer, false);
 }
 
+void graphics_set_overlay(const char* text, bool enabled) {
+    if (enabled && text) {
+        const uint8_t next = overlay_text_index ^ 1u;
+        strncpy(overlay_text[next], text, OVERLAY_TEXT_MAX);
+        overlay_text[next][OVERLAY_TEXT_MAX] = '\0';
+        uint8_t len = 0;
+        while (len < OVERLAY_TEXT_MAX && overlay_text[next][len]) ++len;
+        overlay_text_len[next] = len;
+        __asm volatile ("dmb" ::: "memory");
+        overlay_text_index = next;
+    }
+    __asm volatile ("dmb" ::: "memory");
+    overlay_enabled = enabled;
+}
 void graphics_set_mode(enum graphics_mode_t mode) {
     switch (mode) {
         case TEXTMODE_53x30:
@@ -333,6 +477,10 @@ void graphics_set_mode(enum graphics_mode_t mode) {
             text_buffer_height = 30;
     }
     memset(graphics_buffer, 0, graphics_buffer_height * graphics_buffer_width);
+    /* the text buffer is not the picture buffer any more (the picture is
+     * triple buffered): the text mode starts empty, as on HDMI and TV */
+    if (text_buffer && (mode == TEXTMODE_DEFAULT || mode == TEXTMODE_53x30 || mode == TEXTMODE_160x100))
+        memset(text_buffer, 0, TEXTMODE_COLS * TEXTMODE_ROWS * 2);
     if (_SM_VGA < 0) return; // если  VGA не инициализирована -
 
     graphics_mode = mode;
@@ -376,6 +524,7 @@ void graphics_set_mode(enum graphics_mode_t mode) {
         case CGA_320x200x4:
         case CGA_160x200x16:
         case GRAPHICSMODE_DEFAULT:
+        case VGA_320x200x256x4:
         case EGA_320x200x16x4:
         case TGA_320x200x16:
 
@@ -453,12 +602,23 @@ void graphics_set_buffer(uint8_t* buffer, const uint16_t width, const uint16_t h
     graphics_buffer = buffer;
     graphics_buffer_width = width;
     graphics_buffer_height = height;
+    line_rows_update();
 }
 
 
 void graphics_set_offset(const int x, const int y) {
     graphics_buffer_shift_x = x;
     graphics_buffer_shift_y = y;
+}
+
+void graphics_set_gray_lines(const uint8_t lines, const uint8_t level) {
+    gray_level = level & 3u;
+    gray_lines = lines & (GRAPHICS_GRAY_VERTICAL | GRAPHICS_GRAY_HORIZONTAL);
+}
+
+void graphics_set_scale(enum graphics_scale_t scale) {
+    graphics_scale = scale;
+    line_rows_update();
 }
 
 void graphics_set_flashmode(const bool flash_line, const bool flash_frame) {
@@ -501,6 +661,15 @@ void graphics_set_palette(const uint8_t i, const uint32_t color888) {
 
     palette[0][i] = (c_hi << 8 | c_lo) & 0x3f3f | palette16_mask;
     palette[1][i] = (c_lo << 8 | c_hi) & 0x3f3f | palette16_mask;
+}
+
+/* the 25.175 MHz pixel clock at any clk_sys; graphics_set_mode() sets the
+ * divider only once, when it allocates the line patterns */
+void graphics_reclock(void) {
+    if (_SM_VGA < 0 || !lines_pattern_data) return;
+    const double fdiv = clock_get_hz(clk_sys) / 25175000.0;
+    const uint32_t div32 = (uint32_t)(fdiv * (1 << 16) + 0.0);
+    PIO_VGA->sm[_SM_VGA].clkdiv = div32 & 0xfffff000;
 }
 
 void graphics_init() {

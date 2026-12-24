@@ -850,18 +850,13 @@ void CMikie::BuildPalette()
    }
    */
 
-   for(Spot.Index=0;Spot.Index<4096;Spot.Index++)
-   {
-      mColourMap[Spot.Index]=(Spot.Colours.Red<<4)&0xe0;
-      mColourMap[Spot.Index]|=(Spot.Colours.Green<<1)&0x1c;
-      mColourMap[Spot.Index]|=(Spot.Colours.Blue>>2)&0x03;
-   }
-
-   if (mDisplayFormat == MIKIE_PIXEL_FORMAT_16BPP_565_BE) {
-      for(int i=0;i<4096;i++) {
-         mColourMap[i] = mColourMap[i] << 8 | mColourMap[i] >> 8;
-      }
-   }
+   // pico-lynx: no colour map, the pixels are pens of the colour banks
+   (void)Spot;
+   mBanks = 1;
+   mBankCur = 0;
+   mBankLines = 0;
+   mPalDirty = false;
+   BankSnapshot(0);
 
    // Reset screen related counters/vars
    mTIM_0_CURRENT=0;
@@ -873,6 +868,11 @@ void CMikie::BuildPalette()
 
    // Force immediate timer update
    gNextTimerEvent=gSystemCycleCount;
+}
+
+void CMikie::BankSnapshot(UBYTE bank)
+{
+   for (int pen = 0; pen < 16; pen++) mBankColour[bank][pen] = (UWORD)(mPalette[pen].Index & 0xfff);
 }
 
 inline void CMikie::ResetDisplayPtr()
@@ -933,6 +933,13 @@ inline ULONG2 CMikie::DisplayRenderLine(void)
       // Trigger line rending to start
       mLynxLineDMACounter=102;
 
+      // a new frame: bank 0 holds the palette at its first line
+      mBanks = 1;
+      mBankCur = 0;
+      mBankLines = 0;
+      mPalDirty = false;
+      BankSnapshot(0);
+
       // Reset frame buffer pointer to top of screen
       ResetDisplayPtr();
    }
@@ -950,6 +957,16 @@ inline ULONG2 CMikie::DisplayRenderLine(void)
 
       if (!gRenderFrame) return work_done;
 
+      // the palette changed since the bank was taken: a new bank for this line on
+      if (mPalDirty) {
+         if (mBankLines && mBanks < PEN_BANKS) mBankCur = mBanks++;
+         BankSnapshot(mBankCur);
+         mPalDirty = false;
+         mBankLines = 0;
+      }
+      mBankLines++;
+      const UBYTE bank = (UBYTE)(mBankCur << 4);
+
       // Mikie screen DMA can only see the system RAM....
       // (Step through bitmap, line at a time)
 
@@ -965,19 +982,19 @@ inline ULONG2 CMikie::DisplayRenderLine(void)
                if(mDISPCTL_Flip)
                {
                   mLynxAddr--;
-                  *(bitmap_tmp)=mColourMap[mPalette[source&0x0f].Index];
+                  *(bitmap_tmp)=(UBYTE)(bank | (source&0x0f));
                   bitmap_tmp-=HANDY_SCREEN_WIDTH;
-                  *(bitmap_tmp)=mColourMap[mPalette[source>>4].Index];
+                  *(bitmap_tmp)=(UBYTE)(bank | (source>>4));
                   bitmap_tmp-=HANDY_SCREEN_WIDTH;
                }
                else
                {
                   mLynxAddr++;
                   if (bitmap_tmp >= (UBYTE*)(gPrimaryFrameBuffer))
-                  *(bitmap_tmp)=mColourMap[mPalette[source>>4].Index];
+                  *(bitmap_tmp)=(UBYTE)(bank | (source>>4));
                   bitmap_tmp-=HANDY_SCREEN_WIDTH;
                   if (bitmap_tmp >= (UBYTE*)(gPrimaryFrameBuffer))
-                  *(bitmap_tmp)=mColourMap[mPalette[source&0x0f].Index];
+                  *(bitmap_tmp)=(UBYTE)(bank | (source&0x0f));
                   bitmap_tmp-=HANDY_SCREEN_WIDTH;
                }
             }
@@ -990,17 +1007,17 @@ inline ULONG2 CMikie::DisplayRenderLine(void)
                if(mDISPCTL_Flip)
                {
                   mLynxAddr--;
-                  *(bitmap_tmp)=mColourMap[mPalette[source&0x0f].Index];
+                  *(bitmap_tmp)=(UBYTE)(bank | (source&0x0f));
                   bitmap_tmp+=HANDY_SCREEN_WIDTH;
-                  *(bitmap_tmp)=mColourMap[mPalette[source>>4].Index];
+                  *(bitmap_tmp)=(UBYTE)(bank | (source>>4));
                   bitmap_tmp+=HANDY_SCREEN_WIDTH;
                }
                else
                {
                   mLynxAddr++;
-                  *(bitmap_tmp)=mColourMap[mPalette[source>>4].Index];
+                  *(bitmap_tmp)=(UBYTE)(bank | (source>>4));
                   bitmap_tmp+=HANDY_SCREEN_WIDTH;
-                  *(bitmap_tmp)=mColourMap[mPalette[source&0x0f].Index];
+                  *(bitmap_tmp)=(UBYTE)(bank | (source&0x0f));
                   bitmap_tmp+=HANDY_SCREEN_WIDTH;
                }
             }
@@ -1013,15 +1030,15 @@ inline ULONG2 CMikie::DisplayRenderLine(void)
                if(mDISPCTL_Flip)
                {
                   mLynxAddr--;
-                  *(bitmap_tmp++)=mColourMap[mPalette[source&0x0f].Index] & 0xff;
-                  *(bitmap_tmp++)=mColourMap[mPalette[source>>4].Index] & 0xff;
+                  *(bitmap_tmp++)=(UBYTE)(bank | (source&0x0f));
+                  *(bitmap_tmp++)=(UBYTE)(bank | (source>>4));
                }
                else
                {
                   mLynxAddr++;
                   // *(bitmap_tmp++)=mapping[mPalette[source>>4].Index];
-                  *(bitmap_tmp++)=mColourMap[mPalette[source>>4].Index] & 0xff;
-                  *(bitmap_tmp++)=mColourMap[mPalette[source&0x0f].Index] & 0xff;
+                  *(bitmap_tmp++)=(UBYTE)(bank | (source>>4));
+                  *(bitmap_tmp++)=(UBYTE)(bank | (source&0x0f));
                }
             }
             mpDisplayCurrent+=mDisplayPitch;
@@ -1725,6 +1742,7 @@ void CMikie::Poke(ULONG2 addr, UBYTE data)
       case (GREENF&0xff):
          TRACE_MIKIE2("Poke(GREENPAL0-F,%02x) at PC=%04x",data,mSystem.mCpu->GetPC());
          mPalette[addr&0x0f].Colours.Green=data&0x0f;
+         mPalDirty = true;
          break;
 
       case (BLUERED0&0xff):
@@ -1746,6 +1764,7 @@ void CMikie::Poke(ULONG2 addr, UBYTE data)
          TRACE_MIKIE2("Poke(BLUEREDPAL0-F,%02x) at PC=%04x",data,mSystem.mCpu->GetPC());
          mPalette[addr&0x0f].Colours.Blue=(data&0xf0)>>4;
          mPalette[addr&0x0f].Colours.Red=data&0x0f;
+         mPalDirty = true;
          break;
 
          // Errors on read only register accesses

@@ -163,6 +163,8 @@ CCart::CCart(UBYTE *gamedata, ULONG2 gamesize)
 
    // mCartBank0 = (UBYTE*) new UBYTE[mMaskBank0+1];
    // mCartBank1 = (UBYTE*) new UBYTE[mMaskBank1+1];
+   mCartBank0 = NULL; // pico-lynx: no bank before the image is known (homebrew)
+   mCartBank1 = NULL;
    mCartBank0A = NULL;
    mCartBank1A = NULL;
 
@@ -211,10 +213,8 @@ CCart::CCart(UBYTE *gamedata, ULONG2 gamesize)
 CCart::~CCart()
 {
    TRACE_CART0("~CCart()");
-   if (mCartBank0) delete[] mCartBank0;
-   if (mCartBank1) delete[] mCartBank1;
-   if (mCartBank0A) delete[] mCartBank0A;
-   if (mCartBank1A) delete[] mCartBank1A;
+   // pico-lynx: the banks point into the cartridge image in the flash (see
+   // the constructor): nothing of them is on the heap
 }
 
 void CCart::Reset(void)

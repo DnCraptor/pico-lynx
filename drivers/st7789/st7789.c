@@ -18,6 +18,7 @@
 
 #include "st7789.pio.h"
 #include "hardware/dma.h"
+#include "hardware/clocks.h"
 
 #ifndef SCREEN_WIDTH
 #define SCREEN_WIDTH 320
@@ -39,13 +40,12 @@
 static uint sm = 0;
 static PIO pio = pio0;
 static uint st7789_chan;
+static uint32_t init_clk_hz; // clk_sys of graphics_init(): SERIAL_CLK_DIV is meant for it
 
-uint16_t __scratch_y(
+uint16_t __scratch_y("tft_palette") palette[256];
 
-"tft_palette") palette[256];
-
-uint8_t *text_buffer = NULL;
-static uint8_t *graphics_buffer = NULL;
+uint8_t* text_buffer = NULL;
+static uint8_t* graphics_buffer = NULL;
 
 static uint graphics_buffer_width = 0;
 static uint graphics_buffer_height = 0;
@@ -55,27 +55,25 @@ static int graphics_buffer_shift_y = 0;
 enum graphics_mode_t graphics_mode = GRAPHICSMODE_DEFAULT;
 
 static const uint8_t init_seq[] = {
-        1, 20, 0x01, // Software reset
-        1, 10, 0x11, // Exit sleep mode
-        2, 2, 0x3a, 0x55, // Set colour mode to 16 bit
+    1, 20, 0x01, // Software reset
+    1, 10, 0x11, // Exit sleep mode
+    2, 2, 0x3a, 0x55, // Set colour mode to 16 bit
 #ifdef ILI9341
-        // ILI9341
-        2, 0, 0x36, MADCTL_ROW_COLUMN_EXCHANGE | MADCTL_BGR_PIXEL_ORDER, // Set MADCTL
+    // ILI9341
+    2, 0, 0x36, MADCTL_ROW_COLUMN_EXCHANGE | MADCTL_BGR_PIXEL_ORDER, // Set MADCTL
 #else
-        // ST7789
-        2, 0, 0x36, MADCTL_COLUMN_ADDRESS_ORDER_SWAP | MADCTL_ROW_COLUMN_EXCHANGE, // Set MADCTL
+    // ST7789
+    2, 0, 0x36, MADCTL_COLUMN_ADDRESS_ORDER_SWAP | MADCTL_ROW_COLUMN_EXCHANGE, // Set MADCTL
 #endif
-        5, 0, 0x2a, 0x00, 0x00, SCREEN_WIDTH >> 8, SCREEN_WIDTH & 0xff, // CASET: column addresses
-        5, 0, 0x2b, 0x00, 0x00, SCREEN_HEIGHT >> 8, SCREEN_HEIGHT & 0xff, // RASET: row addresses
-        1, 2, 0x20, // Inversion OFF
-        1, 2, 0x13, // Normal display on, then 10 ms delay
-        1, 2, 0x29, // Main screen turn on, then wait 500 ms
-        0 // Terminate list
+    5, 0, 0x2a, 0x00, 0x00, SCREEN_WIDTH >> 8, SCREEN_WIDTH & 0xff, // CASET: column addresses
+    5, 0, 0x2b, 0x00, 0x00, SCREEN_HEIGHT >> 8, SCREEN_HEIGHT & 0xff, // RASET: row addresses
+    1, 2, 0x20, // Inversion OFF
+    1, 2, 0x13, // Normal display on, then 10 ms delay
+    1, 2, 0x29, // Main screen turn on, then wait 500 ms
+    0 // Terminate list
 };
 // Format: cmd length (including cmd byte), post delay in units of 5 ms, then cmd payload
 // Note the delays have been shortened a little
-
-static int x_offset;
 
 static inline void lcd_set_dc_cs(const bool dc, const bool cs) {
     sleep_us(5);
@@ -83,7 +81,7 @@ static inline void lcd_set_dc_cs(const bool dc, const bool cs) {
     sleep_us(5);
 }
 
-static inline void lcd_write_cmd(const uint8_t *cmd, size_t count) {
+static inline void lcd_write_cmd(const uint8_t* cmd, size_t count) {
     st7789_lcd_wait_idle(pio, sm);
     lcd_set_dc_cs(0, 0);
     st7789_lcd_put(pio, sm, *cmd++);
@@ -112,8 +110,8 @@ static inline void lcd_set_window(const uint16_t x,
     lcd_write_cmd(screen_height_command, 5);
 }
 
-static inline void lcd_init(const uint8_t *init_seq) {
-    const uint8_t *cmd = init_seq;
+static inline void lcd_init(const uint8_t* init_seq) {
+    const uint8_t* cmd = init_seq;
     while (*cmd) {
         lcd_write_cmd(cmd + 2, *cmd);
         sleep_ms(*(cmd + 1) * 5);
@@ -146,18 +144,25 @@ void create_dma_channel() {
     channel_config_set_write_increment(&c, false);
 
     dma_channel_configure(
-            st7789_chan, // Channel to be configured
-            &c, // The configuration we just created
-            &pio->txf[sm], // The write address
-            NULL, // The initial read address - set later
-            0, // Number of transfers - set later
-            false // Don't start yet
+        st7789_chan, // Channel to be configured
+        &c, // The configuration we just created
+        &pio->txf[sm], // The write address
+        NULL, // The initial read address - set later
+        0, // Number of transfers - set later
+        false // Don't start yet
     );
+}
+
+/* the serial clock of graphics_init() at any clk_sys */
+void graphics_reclock(void) {
+    if (init_clk_hz)
+        pio_sm_set_clkdiv(pio, sm, SERIAL_CLK_DIV * (float)clock_get_hz(clk_sys) / (float)init_clk_hz);
 }
 
 void graphics_init() {
     const uint offset = pio_add_program(pio, &st7789_lcd_program);
     sm = pio_claim_unused_sm(pio, true);
+    init_clk_hz = clock_get_hz(clk_sys);
     st7789_lcd_program_init(pio, sm, offset, TFT_DATA_PIN, TFT_CLK_PIN, SERIAL_CLK_DIV);
 
     gpio_init(TFT_CS_PIN);
@@ -186,17 +191,20 @@ void inline graphics_set_mode(const enum graphics_mode_t mode) {
     graphics_mode = -1;
     sleep_ms(16);
     clrScr(0);
+    /* the text buffer is not the picture buffer any more (the picture is
+     * triple buffered): the text mode starts empty */
+    if (text_buffer && mode == TEXTMODE_DEFAULT)
+        memset(text_buffer, 0, TEXTMODE_COLS * TEXTMODE_ROWS * 2);
     graphics_mode = mode;
 }
 
-void graphics_set_buffer(uint8_t *buffer, const uint16_t width, const uint16_t height) {
+void graphics_set_buffer(uint8_t* buffer, const uint16_t width, const uint16_t height) {
     graphics_buffer = buffer;
     graphics_buffer_width = width;
     graphics_buffer_height = height;
-    x_offset = graphics_buffer_width == 320 ? 16 : 0;
 }
 
-void graphics_set_textbuffer(uint8_t *buffer) {
+void graphics_set_textbuffer(uint8_t* buffer) {
     text_buffer = buffer;
 }
 
@@ -207,7 +215,7 @@ void graphics_set_offset(const int x, const int y) {
 
 void clrScr(const uint8_t color) {
     memset(&graphics_buffer[0], 0, graphics_buffer_height * graphics_buffer_width);
-    lcd_set_window(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+    lcd_set_window(0, 0,SCREEN_WIDTH,SCREEN_HEIGHT);
     uint32_t i = SCREEN_WIDTH * SCREEN_HEIGHT;
     start_pixels();
     while (--i) {
@@ -216,21 +224,19 @@ void clrScr(const uint8_t color) {
     stop_pixels();
 }
 
-void st7789_dma_pixels(const uint16_t *pixels, const uint num_pixels) {
+void st7789_dma_pixels(const uint16_t* pixels, const uint num_pixels) {
     // Ensure any previous transfer is finished.
     dma_channel_wait_for_finish_blocking(st7789_chan);
 
-    dma_channel_hw_addr(st7789_chan)->read_addr = (uintptr_t) pixels;
+    dma_channel_hw_addr(st7789_chan)->read_addr = (uintptr_t)pixels;
     dma_channel_hw_addr(st7789_chan)->transfer_count = num_pixels;
     const uint ctrl = dma_channel_hw_addr(st7789_chan)->ctrl_trig;
     dma_channel_hw_addr(st7789_chan)->ctrl_trig = ctrl | DMA_CH0_CTRL_TRIG_INCR_READ_BITS;
 }
 
-void __inline __scratch_y(
-
-"refresh_lcd")
-
-refresh_lcd() {
+/* in RAM, not in SCRATCH_Y: SCRATCH_Y is the stack of core 0, the Lynx
+ * 2x picture made the code too big for the rest of it */
+void __inline __not_in_flash("refresh_lcd") refresh_lcd() {
     switch (graphics_mode) {
         case TEXTMODE_DEFAULT:
             lcd_set_window(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
@@ -247,8 +253,8 @@ refresh_lcd() {
 
                     for (uint8_t bit = 0; bit < 6; bit++) {
                         st7789_lcd_put_pixel(pio, sm, textmode_palette[(c && CHECK_BIT(glyph_row, bit))
-                                                                       ? colorIndex & 0x0F
-                                                                       : colorIndex >> 4 & 0x0F]);
+                                                                           ? colorIndex & 0x0F
+                                                                           : colorIndex >> 4 & 0x0F]);
                     }
                 }
                 st7789_lcd_put_pixel(pio, sm, 0x0000);
@@ -256,17 +262,26 @@ refresh_lcd() {
             stop_pixels();
             break;
         case GRAPHICSMODE_DEFAULT: {
-            const uint8_t* bitmap = graphics_buffer;
-            lcd_set_window(graphics_buffer_shift_x, graphics_buffer_shift_y*2, graphics_buffer_width,
-                           graphics_buffer_height*2);
-            uint32_t i = graphics_buffer_width * graphics_buffer_height;
-            start_pixels();
-            for (int y = 0; y < graphics_buffer_height * 2; y++)
-                for (int x = 0; x < graphics_buffer_width; x++) {
-                    st7789_lcd_put_pixel(pio, sm, palette[graphics_buffer[x + (y / 2) * graphics_buffer_width]]);
-                    st7789_lcd_put_pixel(pio, sm, palette[graphics_buffer[x + (y / 2) * graphics_buffer_width]]);
-                }
+            /* the Lynx picture 160x102 at 2x: 320x204, centred (rows 18..221) */
+            const int w = (int)graphics_buffer_width, h = (int)graphics_buffer_height;
+            const int top = (SCREEN_HEIGHT - 2 * h) / 2;
+            lcd_set_window(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
 
+            start_pixels();
+            for (int y = 0; y < SCREEN_HEIGHT; y++) {
+                const int r = (y - top) >> 1;
+                if (y < top || r >= h) {
+                    for (int x = 0; x < SCREEN_WIDTH; x++) st7789_lcd_put_pixel(pio, sm, 0x0000);
+                    continue;
+                }
+                const uint8_t* bitmap = graphics_buffer + r * w;
+                for (int x = 0; x < w && x < SCREEN_WIDTH / 2; x++) {
+                    const uint16_t color = palette[bitmap[x]];
+                    st7789_lcd_put_pixel(pio, sm, color);
+                    st7789_lcd_put_pixel(pio, sm, color);
+                }
+                for (int x = 2 * w; x < SCREEN_WIDTH; x++) st7789_lcd_put_pixel(pio, sm, 0x0000);
+            }
 
             stop_pixels();
         }
@@ -277,6 +292,5 @@ refresh_lcd() {
 
 
 void graphics_set_palette(const uint8_t i, const uint32_t color) {
-    palette[i] = (uint16_t) color;
+    palette[i] = (uint16_t)color;
 }
-

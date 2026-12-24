@@ -168,6 +168,15 @@ class CMikie : public CLynxBase
 
       void Update(void);
       void SetRotation(UBYTE data) {mDisplayRotate_Pending = data;};
+
+      /* pico-lynx: a pixel of the frame is a pen of a colour bank of the
+       * frame, bank * 16 + pen.  The frame starts with bank 0 (the palette at
+       * its first line); a palette change during the frame starts a new bank
+       * for the lines after it (the last bank takes the changes once all are
+       * used).  Read after UpdateFrame(): the banks of the frame just drawn. */
+      enum { PEN_BANKS = 6 };
+      UWORD mBankColour[PEN_BANKS][16]; // Lynx colours: bits 0-3 green, 4-7 red, 8-11 blue
+      UBYTE mBanks;                     // the banks the frame uses, 1..PEN_BANKS
       inline bool SwitchAudInDir(void){ return(mIODIR&0x10);};
       inline bool SwitchAudInValue(void){ return (mIODAT&0x10);};
 
@@ -189,8 +198,11 @@ class CMikie : public CLynxBase
       ULONG2		mTimerInterruptMask;
       UBYTE    mDisplayRotate;
       UBYTE    mDisplayRotate_Pending;
-   UWORD		mColourMap[4096];
       TPALETTE	mPalette[16];
+      UBYTE    mBankCur;    // the bank of the next lines
+      UBYTE    mBankLines;  // lines drawn with it
+      bool     mPalDirty;   // the palette changed after its copy in mBankCur
+      void     BankSnapshot(UBYTE bank);
 
 
       ULONG2		mIODAT;

@@ -38,6 +38,8 @@ public:
    void SetEEPROMType(UBYTE b);
    int Size(void);
    void InitFrom(char *data,int count){ memcpy(romdata,data,__min(count,Size()));};
+   // pico-lynx: the contents, kept in /.config/lynx/<cartridge>.eep
+   UWORD* Data(void) { return romdata; };
 
    void Poke(ULONG2 addr, UBYTE data) { };
    UBYTE Peek(ULONG2 addr)

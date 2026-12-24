@@ -14,7 +14,7 @@ CEEPROM::CEEPROM(UBYTE typ)
    memset(romdata, 0xff, sizeof(romdata));
    Reset();
 
-   SetEEPROMType(type);
+   SetEEPROMType(typ); // the cartridge's type (was the uninitialized member)
 }
 
 void CEEPROM::Reset(void)
