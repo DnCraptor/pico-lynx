@@ -34,6 +34,7 @@
 #include "resident_services.h"
 #include "resident_keyboard.h"
 #include "launcher_client.h"
+#include "resident_high.h"
 #if CH_EMBEDDED_RESIDENT
 #include <pico/runtime_init.h>
 #include "resident_activate_hw.h"
@@ -65,7 +66,7 @@ static ch_launcher_owner_t launcher_owner;
 extern "C" const uint32_t __vectors[];
 extern "C" void ch_application_menu_entry(void);
 static ch_install_result_t launcher_install_result = CH_INSTALL_DENIED;
-static bool launcher_install_attempted;
+static bool launcher_install_failed; // reported by the browser
 #if PICO_RP2040
 /* RP2040 has no ROM boot record: direct is this image's own SDK BOOT2 in
    sector zero (an installed Resident's BOOT2 vectors to 0x10FC0100). */
@@ -94,19 +95,26 @@ static bool lynx_direct_boot() {
 }
 #endif
 
-/* A direct (BOOTSEL) start installs the embedded Resident once */
-static void lynx_install_resident() {
+/* The Resident stays in this image. When another firmware is chosen in the
+   browser, it leaves an order and resets; here, before anything else uses the
+   flash, the Resident is copied to the top and gets control to flash the UF2.
+   What is already there is identified first (lynx_browser_firmware() asks).
+   An ordinary start writes nothing to the top flash (as pico-nes). */
+static void lynx_run_install_order() {
+    const ch_install_order_t order = ch_launcher_take_install();
+    if (!order.pending) return;
+    launcher_install_failed = true; // success never returns
     if (launcher_owner.command || !lynx_direct_boot()) return;
-    launcher_install_attempted = true;
     // One temporary internal SRAM sector, not the core0 stack.
     auto *sector = (uint32_t *)malloc(CH_BUNDLE_SECTOR_SIZE);
     if (!sector) {
         launcher_install_result = CH_INSTALL_INVALID;
         return;
     }
-    launcher_install_result = ch_resident_activate_embedded(CH_INSTALL_DIRECT,
-        __vectors[1], CH_EMBEDDED_PROFILE, CH_EMBEDDED_VIDEO, CH_EMBEDDED_FLAGS, sector);
-    free(sector); // success reboots into Resident and never returns
+    launcher_install_result = ch_resident_activate_request(CH_INSTALL_DIRECT,
+        __vectors[1], CH_EMBEDDED_PROFILE, CH_EMBEDDED_VIDEO, CH_EMBEDDED_FLAGS, sector,
+        order.overwrite_unknown, &order.hash);
+    free(sector);
 }
 #endif
 
@@ -130,8 +138,42 @@ struct CachedRomHeader {
 };
 static_assert(sizeof(CachedRomHeader) == FLASH_PAGE_SIZE, "ROM cache header size");
 
-/* The top 256 KiB of the flash belong to the launcher's Resident */
-#define ROM_FLASH_END (PICO_FLASH_SIZE_BYTES - 256u * 1024u)
+/* The flash is an external chip: its size does not depend on the board
+ * header, and PICO_FLASH_SIZE_BYTES is 16 MiB (the SDK write ceiling) once a
+ * Resident is embedded.  Read it from the JEDEC ID (9Fh), as pico-nes and
+ * pico-gameboy: the third ID byte is log2(capacity).  Called once in main(),
+ * before the clocks change and core 1 starts.  An unknown ID counts as
+ * 2 MiB, the smallest chip of these boards, so a cartridge is never written
+ * past the real end of the chip. */
+static size_t flash_bytes = 2u << 20;
+
+static void __no_inline_not_in_flash_func(detect_flash_size)() {
+    uint8_t tx[4] = { 0x9f, 0, 0, 0 };
+    uint8_t rx[4] = { 0 };
+    const uint32_t ints = save_and_disable_interrupts();
+#if PICO_RP2350
+    /* the SDK re-enters XIP with the boot-time QMI window-0 setup */
+    const uint32_t timing = qmi_hw->m[0].timing;
+    const uint32_t rfmt = qmi_hw->m[0].rfmt;
+    const uint32_t rcmd = qmi_hw->m[0].rcmd;
+#endif
+    flash_do_cmd(tx, rx, sizeof tx);
+#if PICO_RP2350
+    qmi_hw->m[0].timing = timing;
+    qmi_hw->m[0].rfmt = rfmt;
+    qmi_hw->m[0].rcmd = rcmd;
+    __asm volatile ("dsb; isb" ::: "memory");
+#endif
+    restore_interrupts(ints);
+    /* 16 MiB is the XIP window of one chip select */
+    if (rx[1] && rx[1] != 0xff && rx[3] >= 21 && rx[3] <= 24)
+        flash_bytes = (size_t)1 << rx[3];
+}
+
+/* The top 260 KiB of the flash belong to the launcher or Murmulator OS: 256
+ * KiB of code and, below it, the sector with the original start of this
+ * firmware.  A cartridge never reaches them. */
+#define ROM_FLASH_END (flash_bytes - 260u * 1024u)
 
 static bool valid_rom_size(size_t size) {
     if (size < 16) return false; // CSystem: smaller is no cartridge
@@ -1062,15 +1104,29 @@ static bool lynx_browser_disabled(void *, const ch_browser_selection_t *) {
     return false;
 }
 
+static bool firmware_message(const char *line1, const char *line2) {
+    ui_message_box("Firmware", line1, line2, 38, 13, 1);
+    sleep_ms(2500);
+    return false;
+}
+
+/* Another firmware is flashed by the launcher's Resident from the top of the
+   flash: the one that started this firmware, or the copy embedded in this
+   image (copied there on demand, as pico-nes). */
 static bool lynx_browser_firmware(void *, const char *path) {
     const uint32_t image_start = (uint32_t)(uintptr_t)&__flash_binary_start;
-    if (!ch_launcher_owner_valid(launcher_owner, image_start)) {
+    const bool resident = ch_launcher_owner_valid(launcher_owner, image_start);
+    uint32_t command = CH_HANDOFF_FLASH, hash;
+    if (!resident) {
+        const ch_high_kind_t high = ch_high_identify_flash();
 #if CH_EMBEDDED_RESIDENT
-        char detail[36];
-        if (launcher_install_attempted) {
-            snprintf(detail, sizeof detail, "Activation status: %u", (unsigned)launcher_install_result);
-            ui_message_box("Firmware", "Resident activation failed", detail, 38, 13, 1);
-        } else {
+        const bool direct = lynx_direct_boot();
+        if (high == CH_HIGH_MOS)
+            return firmware_message("Murmulator OS is in the top flash",
+                                    direct ? "Kept. Flash this UF2 by BOOTSEL"
+                                           : "Hard Reset, then run the UF2 there");
+        if (!direct) {
+            char detail[36];
 #if PICO_RP2040
             // the BOOT2 in sector zero: valid CRC, vectoring to another owner
             const uint8_t *boot2 = (const uint8_t *)XIP_BASE;
@@ -1081,31 +1137,36 @@ static bool lynx_browser_firmware(void *, const char *path) {
                 launcher_boot_info_valid, (unsigned)launcher_boot_info.boot_type,
                 (int)launcher_boot_info.partition, (unsigned long)launcher_boot_info.reboot_params[0]);
 #endif
-            ui_message_box("Firmware", "Direct boot not confirmed", detail, 38, 13, 1);
+            return firmware_message("Started by another loader", detail);
+        }
+        command = CH_HANDOFF_INSTALL;
+        if (high == CH_HIGH_UNKNOWN) {
+            if (!ch_browser_confirm("Unknown data in the top flash",
+                                    "Overwrite it with the launcher?",
+                                    "Enter/START = Yes  Esc/SELECT = No"))
+                return false;
+            command = CH_HANDOFF_INSTALL_OVER;
         }
 #else
-        ui_message_box("Firmware", "Resident launcher not confirmed",
-                       "Start Lynx from updated launcher", 38, 13, 1);
+        return firmware_message(high == CH_HIGH_MOS ? "Murmulator OS is in the top flash"
+                                                    : "Resident launcher not confirmed",
+                                high == CH_HIGH_MOS ? "Hard Reset, then run the UF2 there"
+                                                    : "Start Lynx from updated launcher");
 #endif
-        sleep_ms(1500);
-        return false;
     }
     save_config();
-    uint32_t hash;
-    if (!ch_launcher_prepare_flash(launcher_owner, image_start, path, &hash)) {
-        ui_message_box("Firmware", "Cannot prepare UF2 request",
-                       "No flash changes made", 38, 13, 1);
-        sleep_ms(1500);
-        return false;
-    }
+    if (!(resident ? ch_launcher_prepare_flash(launcher_owner, image_start, path, &hash)
+                   : ch_launcher_write_request(path, &hash)))
+        return firmware_message("Cannot prepare UF2 request", "No flash changes made");
+    if (!resident)
+        ui_message_box("Firmware", "Copying the launcher...", "The screen goes dark meanwhile",
+                       38, 15, 1);
     if (!ch_services_sd_unmount()) {
         f_unlink(CH_HANDOFF_REQUEST_FILE);
-        ui_message_box("Firmware", "Cannot unmount SD",
-                       "No flash changes made", 38, 13, 1);
-        sleep_ms(1500);
-        return false;
+        return firmware_message("Cannot unmount SD", "No flash changes made");
     }
-    ch_handoff_set(CH_HANDOFF_FLASH, hash);
+    if (!resident) sleep_ms(1000); // the message above
+    ch_handoff_set(command, hash);
     lynx_safe_reset();
     return false; // reset never returns
 }
@@ -1123,7 +1184,7 @@ static const char *const *lynx_browser_help(void *, size_t *count) {
         "Tab          More footer shortcuts",
         "F3/F4        View/edit selected file",
         "F8/Delete    Delete",
-        "UF2          Start Lynx from updated Resident",
+        "UF2          Flash and start it (launcher)",
 #if BACKPLANE
         "LXBP         Install backplane",
 #endif
@@ -1177,8 +1238,17 @@ static void __noinline filebrowser(const bool in_game) {
         ui_input_flush();
         ch_services::input = 0;
         ui_browser_set_storage_services(CH_UI_STORAGE_FLASH);
-        const auto result = ui_video_bind(&video) ? ch_browser_run_ex(&callbacks, &options)
-                                                  : CH_BROWSER_ERROR;
+        const bool bound = ui_video_bind(&video);
+#if CH_EMBEDDED_RESIDENT
+        if (bound && launcher_install_failed) { // the order of the last start was not done
+            char detail[36];
+            snprintf(detail, sizeof detail, "Status: %u", (unsigned)launcher_install_result);
+            launcher_install_failed = false;
+            firmware_message(launcher_install_result == CH_INSTALL_OCCUPIED
+                                 ? "The top flash is occupied" : "Cannot copy the launcher", detail);
+        }
+#endif
+        const auto result = bound ? ch_browser_run_ex(&callbacks, &options) : CH_BROWSER_ERROR;
         ui_video_unbind();
         ui_input_flush();
         browser_active = false;
@@ -2008,8 +2078,11 @@ void __noinline menu(bool running = true) {
     graphics_set_mode(TEXTMODE_DEFAULT);
     menu_draw_frame();
     /* a launcher started this firmware (/.firmware): Hard Reset returns there */
-    const bool return_to_launcher = f_stat("/.firmware", &lynx_info) == FR_OK &&
-                                    !(lynx_info.fattrib & AM_DIR);
+    const bool return_to_launcher =
+#if CH_EMBEDDED_RESIDENT
+        !lynx_direct_boot() && // nobody to return to: the marker is a leftover
+#endif
+        f_stat("/.firmware", &lynx_info) == FR_OK && !(lynx_info.fattrib & AM_DIR);
     const uint8_t palette_before[3] = { settings.palette, (uint8_t)(settings.custom_hue >> 1),
                                         settings.custom_sat };
     unsigned current_item = 0;
@@ -2404,13 +2477,14 @@ int main() {
     activity_led_init(); // the LED: SD card and flash erase/program only
     launcher_owner = ch_launcher_take_owner((uint32_t)(uintptr_t)&__flash_binary_start);
 #if CH_EMBEDDED_RESIDENT
-    lynx_install_resident();
+    lynx_run_install_order();
 #endif
     const bool clocks_reset = clocks_reset_magic == CLOCKS_RESET_MAGIC;
     clocks_reset_magic = 0;
 #if PICO_RP2350
     flash_setup();
 #endif
+    detect_flash_size(); // before the clocks change and core 1 starts
     if (!clocks_set(clocks_default.cpu, clocks_default.flash, clocks_default.voltage))
         clocks_now.cpu = (uint16_t)(clock_get_hz(clk_sys) / MHZ);
     strcpy(rom_dir, HOME_DIR);
@@ -2427,6 +2501,9 @@ int main() {
     if (sd_mount() == FR_OK) {
         f_mkdir(HOME_DIR);
         load_config();
+#if CH_EMBEDDED_RESIDENT
+        if (launcher_install_failed) f_unlink(CH_HANDOFF_REQUEST_FILE); // the order was not done
+#endif
     }
     if (load_cached_rom())
         snprintf(fb_location.filename, sizeof(fb_location.filename), "%.255s", filename);

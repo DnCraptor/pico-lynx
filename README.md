@@ -22,9 +22,28 @@ needs no new submodule revision here. Without network or with local changes
 in `launcher/` the build uses what is checked out; `-DLAUNCHER_FOLLOW_MAIN=OFF`
 builds the recorded revision (release builds).
 
-A `.uf2` chosen in the browser is handed over to the launcher's Resident when
-the launcher started this firmware. RP2040 and RP2350 builds carry a matching
-Resident and install it once when started directly (BOOTSEL).
+A `.uf2` chosen in the browser is flashed by the launcher. When the launcher
+started this firmware, it gets control at once. Otherwise (Lynx flashed by
+BOOTSEL) the copy of the launcher inside this firmware is used: every build
+for RP2040 and RP2350 carries one for its board and video. It stays in the
+lower flash; only when a `.uf2` is chosen is it copied to the top 256 KB,
+where it flashes the `.uf2`. Starting Lynx writes nothing there (as pico-nes).
+
+What is already in the top flash is found first:
+
+| Top flash | What happens |
+| --- | --- |
+| empty | the launcher is copied |
+| the launcher | it is updated if it differs |
+| Murmulator OS / MOS2 | it is kept; run the `.uf2` from the OS or by BOOTSEL |
+| something else | Lynx asks; without a "Yes" nothing is written |
+
+The `m1p2launcher` build carries no launcher: it is made to be started by one.
+"Return to launcher" is offered only when a launcher started this firmware.
+
+A cartridge in flash never reaches the last 260 KB of the chip (the launcher
+or Murmulator OS and the sector below it): the size of the chip is read from
+its JEDEC ID, an unknown one counts as 2 MB.
 
 Boards: Murmulator 1.x and 2.0 (RP2040, RP2350), Olimex RP2040-PICO-PC
 (PCp1, PCp2) and Waveshare RP2350-PiZero (z0p2, HDMI). Video: VGA, HDMI,
