@@ -170,6 +170,7 @@ alignas(4) static uint8_t SCREEN_2[2][LYNX_H][LYNX_W];
 static uint8_t (*const frames[3])[LYNX_W] = { SCREEN, SCREEN_2[0], SCREEN_2[1] };
 
 struct frame_banks_t {
+    bool vertical; // a vertical game: the frame is 102x160 (the same size in bytes)
     uint8_t banks;
     uint16_t colour[CMikie::PEN_BANKS][16];
 };
@@ -193,7 +194,7 @@ struct input_bits_t {
 
 static input_bits_t keyboard = { false, false, false, false, false, false, false, false };
 static input_bits_t gamepad1_bits = { false, false, false, false, false, false, false, false };
-static volatile bool keyboard_pause = false; // P: the PAUSE button of the Lynx
+static volatile bool keyboard_pause = false; // Space, Pause: the PAUSE button of the Lynx
 
 /* The settings: /.config/lynx/<platform>/<video>/emulator.cfg (up to v2.1.3
    \LYNX\emulator.cfg with Swap AB only, read when there is no new one) */
@@ -261,13 +262,52 @@ static bool lxbp_custom_exists();
 static void lxbp_try_install(const char* path);
 #endif
 
+/* Vertical games (Klax, Raiden, NFL Football...): the console is held turned
+ * by 90 degrees, so the picture and the D-pad are turned here.  Auto: by the
+ * cartridge (CCart: its CRC32, else the .lnx header); the menu item can say
+ * otherwise until another cartridge is loaded. */
+enum rotation_t : uint8_t { ROTATION_AUTO = 0, ROTATION_OFF, ROTATION_LEFT, ROTATION_RIGHT };
+static uint8_t rotation_mode = ROTATION_AUTO;  // the menu item
+static rotation_t rotation_now = ROTATION_OFF; // in use: OFF, LEFT (counter-clockwise), RIGHT
+
+static void rotation_apply() {
+    rotation_now = (rotation_t)rotation_mode;
+    if (rotation_mode == ROTATION_AUTO) {
+        const auto held = lynx ? lynx->mCart->CartGetRotate() : CART_NO_ROTATE;
+        rotation_now = held == CART_ROTATE_LEFT ? ROTATION_RIGHT
+                     : held == CART_ROTATE_RIGHT ? ROTATION_LEFT : ROTATION_OFF;
+    }
+    if (lynx) lynx->mMikie->SetRotation(rotation_now == ROTATION_RIGHT ? MIKIE_ROTATE_R
+                                      : rotation_now == ROTATION_LEFT ? MIKIE_ROTATE_L : MIKIE_NO_ROTATE);
+}
+
+/* a frame to the video driver */
+static void __time_critical_func(frame_to_screen)(const int8_t f) {
+    const bool vertical = frame_banks[f].vertical;
+    graphics_set_buffer((uint8_t *)frames[f], vertical ? LYNX_H : LYNX_W, vertical ? LYNX_W : LYNX_H);
+}
+
+#if VGA || HDMI || SOFTTV
+/* 102x160: 3x (306x480) is the whole height already, there is no 4x */
+static enum graphics_scale_t game_scale() {
+    return rotation_now != ROTATION_OFF && settings.screen_scale == GRAPHICS_SCALE_STRETCH
+               ? GRAPHICS_SCALE_3X : (enum graphics_scale_t)settings.screen_scale;
+}
+#endif
+
 /* the video settings to the driver and the game picture on the screen */
 static void graphics_game_mode() {
+    rotation_apply();
 #if SOFTTV
     graphics_set_tv(settings.tv_system == 0, settings.tv_color != 0); // applied by graphics_set_mode()
 #endif
 #if VGA || HDMI || SOFTTV
-    graphics_set_scale((enum graphics_scale_t)settings.screen_scale);
+    graphics_set_scale(game_scale());
+#endif
+#if HDMI
+    const bool vertical = rotation_now != ROTATION_OFF;
+    graphics_set_offset((320 - (vertical ? LYNX_H : LYNX_W)) / 2,  // 2x: the window of the backplane
+                        (240 - (vertical ? LYNX_W : LYNX_H)) / 2);
 #endif
 #if VGA || HDMI
     graphics_set_gray_lines(settings.gray_lines, settings.gray_level);
@@ -322,9 +362,11 @@ void process_kbd_report(hid_keyboard_report_t const *report, hid_keyboard_report
     keyboard.start = isInReport(report, HID_KEY_ENTER) || isInReport(report, HID_KEY_KEYPAD_ENTER);
     keyboard.select = isInReport(report, HID_KEY_BACKSPACE) || isInReport(report, HID_KEY_ESCAPE) || isInReport(report, HID_KEY_KEYPAD_ADD);
     keyboard.a = isInReport(report, HID_KEY_Z) || isInReport(report, HID_KEY_O) || isInReport(report, HID_KEY_KEYPAD_0);
-    keyboard.b = isInReport(report, HID_KEY_X) || isInReport(report, HID_KEY_KEYPAD_DECIMAL);
-    // P: PAUSE in the game ("Play recording" in the browser of Common)
-    keyboard_pause = !browser_active && isInReport(report, HID_KEY_P);
+    // O and P are A and B in the game, as in the other emulators; in the
+    // browser of Common P is "Play recording"
+    keyboard.b = isInReport(report, HID_KEY_X) || (!browser_active && isInReport(report, HID_KEY_P)) ||
+                 isInReport(report, HID_KEY_KEYPAD_DECIMAL);
+    keyboard_pause = !browser_active && (isInReport(report, HID_KEY_SPACE) || isInReport(report, HID_KEY_PAUSE));
 
     bool b7 = isInReport(report, HID_KEY_KEYPAD_7);
     bool b9 = isInReport(report, HID_KEY_KEYPAD_9);
@@ -432,7 +474,7 @@ static void __time_critical_func(frame_show)() {
             }
         }
     }
-    if (p >= 0) graphics_set_buffer((uint8_t *)frames[p], LYNX_W, LYNX_H);
+    if (p >= 0) frame_to_screen(p);
 }
 
 /* ------------------------------------------------------------------------
@@ -739,16 +781,18 @@ static void osd_update() {
 
 #if !(VGA || HDMI || SOFTTV)
 /* TFT / TV: the OSD over the bottom 8 lines of a complete frame */
-static void osd_draw(uint8_t (*frame)[LYNX_W]) {
-    const unsigned len = osd_len;
+static void osd_draw(uint8_t *frame, const int frame_w, const int frame_h) {
+    unsigned len = osd_len;
+    const unsigned max = (unsigned)frame_w / 6 - 1; // a vertical game: 16 characters
+    if (len > max) len = max;
     if (!len) return;
-    const int y0 = LYNX_H - 9;
+    const int y0 = frame_h - 9;
     const int width = (int)len * 6;
-    const int x0 = LYNX_W / 2 - width / 2;
+    const int x0 = frame_w / 2 - width / 2;
     for (int row = 0; row < 8; ++row) {
-        uint8_t *dst = frame[y0 + row];
+        uint8_t *dst = frame + (y0 + row) * frame_w;
         for (int x = x0 - 2; x < x0 + width + 2; ++x)
-            if (x >= 0 && x < LYNX_W) dst[x] = OSD_BG;
+            if (x >= 0 && x < frame_w) dst[x] = OSD_BG;
         for (unsigned c = 0; c < len; ++c) {
             uint8_t bits = font_6x8[(uint8_t)osd_text[c] * 8 + row];
             uint8_t *p = dst + x0 + (int)c * 6;
@@ -888,6 +932,7 @@ bool filebrowser_loadfile(const char path[256]) {
         return false;
     }
     rom_image_damaged = false;
+    rotation_mode = ROTATION_AUTO; // the menu item was for the cartridge before
     snprintf(rom_dir, sizeof(rom_dir), "%s", path);
     if (char *slash = strrchr(rom_dir, '\\')) *slash = '\0';
     else rom_dir[0] = '\0';
@@ -1080,6 +1125,12 @@ static const char *const *lynx_browser_help(void *, size_t *count) {
 #if BACKPLANE
         "LXBP         Install backplane",
 #endif
+        "",
+        "Keyboard in the game",
+        "Arrows/WASD  D-pad",
+        "Z/O, X/P     A, B",
+        "Enter, Bksp  OPTION 2, OPTION 1",
+        "Space/Pause  PAUSE",
         "",
         "Esc/F1/F10/Enter closes Help"
     };
@@ -1280,8 +1331,9 @@ static bool lxbp_load(const enum graphics_scale_t scale) {
 static int8_t lxbp_shown_scale = -1; // the scale the custom cells hold (-1: none)
 
 static void apply_backplane() {
-    const auto scale = (enum graphics_scale_t)settings.screen_scale;
-    const bool on = settings.backplane && scale != GRAPHICS_SCALE_STRETCH;
+    const auto scale = game_scale();
+    // its window is for the horizontal picture: none around a vertical game
+    const bool on = settings.backplane && scale != GRAPHICS_SCALE_STRETCH && rotation_now == ROTATION_OFF;
     if (on && settings.backplane_skin == BACKPLANE_CUSTOM) {
         if (lxbp_shown_scale == (int8_t)scale && backplane_cells) return;
         if (lxbp_load(scale)) {
@@ -1688,6 +1740,7 @@ static const MenuItem menu_items[] = {
     { "Start Demo", START_DEMO, nullptr, nullptr, 0, {} },
     { "", NONE, nullptr, nullptr, 0, {} },
     { "Swap AB <> BA: %s", ARRAY, &settings.swap_ab, nullptr, 1, { "NO ", "YES" } },
+    { "Rotation: %s", ARRAY, &rotation_mode, nullptr, 3, { "Auto ", "OFF  ", "Left ", "Right" } },
 #if SOFTTV
     { "TV system: %s", ARRAY, &settings.tv_system, nullptr, 1, { "PAL ", "NTSC" } },
     { "Colors: %s", ARRAY, &settings.tv_color, nullptr, 1, { "NO ", "YES" } },
@@ -1726,6 +1779,7 @@ static bool menu_relaunch_rom = false;  // Start/Play recording: the cartridge s
 static bool menu_item_available(const MenuItem &item, const bool running) {
     if (item.type == NONE) return false;
     if (item.type == RETURN) return running;
+    if (item.value == &rotation_mode) return running && rom_size; // of this cartridge, not a setting
     if (item.callback == &save || item.callback == &load)
         return running && rom_size;
 #if BACKPLANE
@@ -1936,13 +1990,10 @@ void __noinline menu(bool running = true) {
 void __time_critical_func(render_core)() {
     multicore_lockout_victim_init();
 
-    graphics_set_buffer((uint8_t *)frames[frame_front], LYNX_W, LYNX_H);
+    frame_to_screen(frame_front);
     graphics_set_textbuffer((uint8_t *)SCREEN);
     graphics_init();
     graphics_set_bgcolor(0x000000);
-#if HDMI
-    graphics_set_offset((320 - LYNX_W) / 2, (240 - LYNX_H) / 2); // 2x: the window of the backplane
-#endif
 #if !(VGA || HDMI || SOFTTV)
     graphics_set_palette(OSD_FG, RGB888(255, 255, 255));
     graphics_set_palette(OSD_BG, RGB888(0, 0, 0));
@@ -2047,17 +2098,25 @@ static void pause_input_resync() {
 }
 
 /* The buttons of one frame (core0, before UpdateFrame): recorded or replayed;
-   quick save / load.  START is OPTION 2, SELECT OPTION 1, P PAUSE. */
+   quick save / load.  START is OPTION 2, SELECT OPTION 1, Space PAUSE.  A
+   recording holds the buttons of the console, after the turn of the D-pad. */
 static void frame_input() {
     input_bits_t pad = gamepad1_bits;
     if (!pad.start) start_hold = false;
     if (start_hold) pad.start = false;
     quick_save_load(pad);
+    /* up, down, left, right of the picture: the D-pad of a turned console */
+    static const uint8_t dpad[3][4] = {
+        { BUTTON_UP, BUTTON_DOWN, BUTTON_LEFT, BUTTON_RIGHT },
+        { BUTTON_RIGHT, BUTTON_LEFT, BUTTON_UP, BUTTON_DOWN }, // ROTATION_LEFT: its right side is up
+        { BUTTON_LEFT, BUTTON_RIGHT, BUTTON_DOWN, BUTTON_UP }, // ROTATION_RIGHT: its left side is up
+    };
+    const uint8_t *const turned = dpad[rotation_now == ROTATION_LEFT ? 1 : rotation_now == ROTATION_RIGHT ? 2 : 0];
     uint16_t buttons = 0;
-    if (pad.left) buttons |= BUTTON_LEFT;
-    if (pad.right) buttons |= BUTTON_RIGHT;
-    if (pad.up) buttons |= BUTTON_UP;
-    if (pad.down) buttons |= BUTTON_DOWN;
+    if (pad.up) buttons |= turned[0];
+    if (pad.down) buttons |= turned[1];
+    if (pad.left) buttons |= turned[2];
+    if (pad.right) buttons |= turned[3];
     if (pad.a) buttons |= BUTTON_A;
     if (pad.b) buttons |= BUTTON_B;
     if (pad.start && !pad.select) buttons |= BUTTON_OPT2;
@@ -2079,7 +2138,8 @@ static bool __noinline start_game() {
     frame_front = 1;
     frame_back = 2;
     critical_section_exit(&frame_lock);
-    graphics_set_buffer((uint8_t *)frames[1], LYNX_W, LYNX_H);
+    frame_banks[1].vertical = false;
+    frame_to_screen(1);
     gPrimaryFrameBuffer = (UBYTE *)frames[frame_back];
     lynx = new CSystem((UBYTE *)rom, rom_size, MIKIE_PIXEL_FORMAT_16BPP_565, HANDY_AUDIO_SAMPLE_FREQ);
     eeprom_load();
@@ -2101,10 +2161,11 @@ static void run_frame() {
     lynx->UpdateFrame(true);
     frame_banks_t &fb = frame_banks[frame_back];
     const CMikie *mikie = lynx->mMikie;
+    fb.vertical = mikie->IsRotated();
     fb.banks = mikie->mBanks;
     memcpy(fb.colour, mikie->mBankColour, sizeof fb.colour);
 #if !(VGA || HDMI || SOFTTV)
-    osd_draw(frames[frame_back]);
+    osd_draw((uint8_t *)frames[frame_back], fb.vertical ? LYNX_H : LYNX_W, fb.vertical ? LYNX_W : LYNX_H);
 #endif
     frame_complete();
     gPrimaryFrameBuffer = (UBYTE *)frames[frame_back];

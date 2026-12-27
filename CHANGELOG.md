@@ -1,3 +1,11 @@
+# v2.2.3
+
+- Homebrew (.o, .com) starts: the load address and the size of the header are high byte first, the program was copied outside of the Lynx RAM
+- No crash when a homebrew program is left: the image in the flash was freed as heap memory
+- Writes to cartridge bank 1 no longer go to the flash image or, in homebrew, to address 0
+- Vertical games are turned upright with the D-pad (Klax, Gauntlet, Raiden, NFL Football, Lexis, Centipede, or by the .lnx header); Menu: Rotation Auto / OFF / Left / Right
+- Keyboard: P is the B button again (it was PAUSE since v2.2.0), PAUSE is on Space and Pause; the keys of the game are in the Help (F1) of the browser
+
 # v2.2.2
 
 - Colours: the red of the game was taken from its green and the green from its red (VGA, HDMI, TV, TV-SOFT)

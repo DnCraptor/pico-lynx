@@ -109,6 +109,7 @@ CMikie::CMikie(CSystem& parent, ULONG2 displayformat, ULONG2 samplerate)
    mDisplayFormat=displayformat;
    mAudioSampleRate=samplerate;
    mDisplayPitch=HANDY_SCREEN_WIDTH * 1;
+   mDisplayRotate=mDisplayRotate_Pending=MIKIE_NO_ROTATE;
 
    mUART_CABLE_PRESENT=FALSE;
    mpUART_TX_CALLBACK=NULL;
@@ -882,13 +883,16 @@ inline void CMikie::ResetDisplayPtr()
       mDisplayRotate = mDisplayRotate_Pending;
    }
 
+   // pico-lynx: a rotated frame is 102x160 in the same buffer.  L: turned
+   // counter-clockwise (a line goes up, the first one on the left), R:
+   // clockwise (a line goes down, the first one on the right).
    switch(mDisplayRotate)
    {
       case MIKIE_ROTATE_L:
-         mpDisplayCurrent=gPrimaryFrameBuffer+(mDisplayPitch*(HANDY_SCREEN_WIDTH-1));
+         mpDisplayCurrent=gPrimaryFrameBuffer+(HANDY_SCREEN_HEIGHT*(HANDY_SCREEN_WIDTH-1));
          break;
       case MIKIE_ROTATE_R:
-         mpDisplayCurrent=gPrimaryFrameBuffer+mDisplayPitch-(((HANDY_SCREEN_WIDTH-HANDY_SCREEN_HEIGHT))*2)-2;
+         mpDisplayCurrent=gPrimaryFrameBuffer+(HANDY_SCREEN_HEIGHT-1);
          break;
       default:
          mpDisplayCurrent=gPrimaryFrameBuffer;
@@ -983,19 +987,17 @@ inline ULONG2 CMikie::DisplayRenderLine(void)
                {
                   mLynxAddr--;
                   *(bitmap_tmp)=(UBYTE)(bank | (source&0x0f));
-                  bitmap_tmp-=HANDY_SCREEN_WIDTH;
+                  bitmap_tmp-=HANDY_SCREEN_HEIGHT;
                   *(bitmap_tmp)=(UBYTE)(bank | (source>>4));
-                  bitmap_tmp-=HANDY_SCREEN_WIDTH;
+                  bitmap_tmp-=HANDY_SCREEN_HEIGHT;
                }
                else
                {
                   mLynxAddr++;
-                  if (bitmap_tmp >= (UBYTE*)(gPrimaryFrameBuffer))
                   *(bitmap_tmp)=(UBYTE)(bank | (source>>4));
-                  bitmap_tmp-=HANDY_SCREEN_WIDTH;
-                  if (bitmap_tmp >= (UBYTE*)(gPrimaryFrameBuffer))
+                  bitmap_tmp-=HANDY_SCREEN_HEIGHT;
                   *(bitmap_tmp)=(UBYTE)(bank | (source&0x0f));
-                  bitmap_tmp-=HANDY_SCREEN_WIDTH;
+                  bitmap_tmp-=HANDY_SCREEN_HEIGHT;
                }
             }
             mpDisplayCurrent+=sizeof(UBYTE);
@@ -1008,17 +1010,17 @@ inline ULONG2 CMikie::DisplayRenderLine(void)
                {
                   mLynxAddr--;
                   *(bitmap_tmp)=(UBYTE)(bank | (source&0x0f));
-                  bitmap_tmp+=HANDY_SCREEN_WIDTH;
+                  bitmap_tmp+=HANDY_SCREEN_HEIGHT;
                   *(bitmap_tmp)=(UBYTE)(bank | (source>>4));
-                  bitmap_tmp+=HANDY_SCREEN_WIDTH;
+                  bitmap_tmp+=HANDY_SCREEN_HEIGHT;
                }
                else
                {
                   mLynxAddr++;
                   *(bitmap_tmp)=(UBYTE)(bank | (source>>4));
-                  bitmap_tmp+=HANDY_SCREEN_WIDTH;
+                  bitmap_tmp+=HANDY_SCREEN_HEIGHT;
                   *(bitmap_tmp)=(UBYTE)(bank | (source&0x0f));
-                  bitmap_tmp+=HANDY_SCREEN_WIDTH;
+                  bitmap_tmp+=HANDY_SCREEN_HEIGHT;
                }
             }
             mpDisplayCurrent-=sizeof(UBYTE);

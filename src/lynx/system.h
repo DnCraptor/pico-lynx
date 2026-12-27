@@ -155,7 +155,7 @@ static UINT  bytes_;
 #else
 #include <stdio.h>
 #define log_printf(x...) printf(x)
-#define crc32_le(a, b, c) (0)
+ULONG2 crc32_le(ULONG2 crc, const UBYTE *data, ULONG2 size); // cart.cpp (was a stub: 0)
 #endif
 
 //

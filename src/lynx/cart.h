@@ -82,6 +82,9 @@
 
 enum CTYPE {UNUSED,C64K,C128K,C256K,C512K,C1024K};
 
+// The rotation byte of the .lnx header, as in Handy and Mednafen: how the
+// console is held.  LEFT: the picture is turned clockwise for the player
+// (Klax), RIGHT: counter-clockwise (Raiden).
 #define CART_NO_ROTATE		0
 #define CART_ROTATE_LEFT	1
 #define CART_ROTATE_RIGHT	2

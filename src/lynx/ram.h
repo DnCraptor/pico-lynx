@@ -65,18 +65,14 @@ class CRam : public CLynxBase
       CRam(UBYTE *filedata, ULONG2 filesize)
       {
          if (filedata && filesize > 64 && memcmp(filedata + 6, "BS93", 4) == 0) {
-            #ifdef MSB_FIRST
-            mHomebrewAddr = filedata[2] << 8 | filedata[3];
+            // pico-lynx: the words of the header are high byte first on any host
+            // (cc65: .dbyt, Handy: "Reverse the bytes in the header words").
+            // The header itself is loaded too, right before the load address.
+            mHomebrewAddr = ((filedata[2] << 8 | filedata[3]) - 10) & (RAM_SIZE - 1);
             mHomebrewSize = filedata[4] << 8 | filedata[5];
-            #else
-            mHomebrewAddr = filedata[3] << 8 | filedata[2];
-            mHomebrewSize = filedata[5] << 8 | filedata[4];
-            #endif
-            mHomebrewSize = filesize > mHomebrewSize ? mHomebrewSize : filesize;
-            mHomebrewAddr -= 10;
-            //mHomebrewData = new UBYTE[mHomebrewSize];
-            mHomebrewData = filedata;
-            //memcpy(mHomebrewData, filedata, mHomebrewSize);
+            if (mHomebrewSize > filesize) mHomebrewSize = filesize;
+            if (mHomebrewSize > RAM_SIZE - mHomebrewAddr) mHomebrewSize = RAM_SIZE - mHomebrewAddr;
+            mHomebrewData = filedata; // the image in the flash, not a copy
             log_printf("Homebrew found: size=%d, addr=0x%04X\n", mHomebrewSize, mHomebrewAddr);
          } else {
             mHomebrewData = NULL;
@@ -84,14 +80,6 @@ class CRam : public CLynxBase
             mHomebrewSize = 0;
          }
          Reset();
-      }
-
-      ~CRam()
-      {
-         if (mHomebrewData) {
-            delete[] mHomebrewData;
-            mHomebrewData=NULL;
-         }
       }
 
       void Reset(void)
@@ -136,7 +124,7 @@ class CRam : public CLynxBase
 
    private:
       UBYTE	mRamData[RAM_SIZE];
-      UBYTE	*mHomebrewData;
+      const UBYTE	*mHomebrewData;
       ULONG2	mHomebrewSize;
       ULONG2 mHomebrewAddr;
 };

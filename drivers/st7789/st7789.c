@@ -234,6 +234,10 @@ void st7789_dma_pixels(const uint16_t* pixels, const uint num_pixels) {
     dma_channel_hw_addr(st7789_chan)->ctrl_trig = ctrl | DMA_CH0_CTRL_TRIG_INCR_READ_BITS;
 }
 
+static inline __attribute__((always_inline)) uint16_t rgb565_mix(const uint16_t a, const uint16_t b) {
+    return (uint16_t)((a & b) + (((a ^ b) & 0xf7deu) >> 1));
+}
+
 /* in RAM, not in SCRATCH_Y: SCRATCH_Y is the stack of core 0, the Lynx
  * 2x picture made the code too big for the rest of it */
 void __inline __not_in_flash("refresh_lcd") refresh_lcd() {
@@ -268,6 +272,30 @@ void __inline __not_in_flash("refresh_lcd") refresh_lcd() {
             lcd_set_window(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
 
             start_pixels();
+            if (2 * h > SCREEN_HEIGHT) {
+                /* a vertical game, 102x160: 1.5x, 153x240.  Two pixels take
+                 * three of the screen: a, the mix of a and b, b; so do the rows */
+                const int left = (SCREEN_WIDTH - (w + w / 2)) / 2;
+                for (int y = 0, r = 0, part = 0; y < SCREEN_HEIGHT; y++) {
+                    const uint8_t* a = graphics_buffer + r * w;     // the row, or
+                    const uint8_t* b = part == 1 ? a + w : a;       // the mix with the next one
+                    int x = 0;
+                    for (; x < left; x++) st7789_lcd_put_pixel(pio, sm, 0x0000);
+                    for (int i = 0; i + 1 < w; i += 2, x += 3) {
+                        const uint16_t c0 = rgb565_mix(palette[a[i]], palette[b[i]]);
+                        const uint16_t c1 = rgb565_mix(palette[a[i + 1]], palette[b[i + 1]]);
+                        st7789_lcd_put_pixel(pio, sm, c0);
+                        st7789_lcd_put_pixel(pio, sm, rgb565_mix(c0, c1));
+                        st7789_lcd_put_pixel(pio, sm, c1);
+                    }
+                    for (; x < SCREEN_WIDTH; x++) st7789_lcd_put_pixel(pio, sm, 0x0000);
+                    /* rows 0, 0+1, 1, 2, 2+3, 3 ... */
+                    if (part) r++;
+                    part = part == 2 ? 0 : part + 1;
+                }
+                stop_pixels();
+                break;
+            }
             for (int y = 0; y < SCREEN_HEIGHT; y++) {
                 const int r = (y - top) >> 1;
                 if (y < top || r >= h) {

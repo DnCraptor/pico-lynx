@@ -167,7 +167,9 @@ class CMikie : public CLynxBase
       void	BuildPalette(void);
 
       void Update(void);
+      // MIKIE_*ROTATE*, from the next frame on; IsRotated(): the last frame is 102x160
       void SetRotation(UBYTE data) {mDisplayRotate_Pending = data;};
+      bool IsRotated(void) const {return mDisplayRotate != MIKIE_NO_ROTATE;};
 
       /* pico-lynx: a pixel of the frame is a pen of a colour bank of the
        * frame, bank * 16 + pen.  The frame starts with bank 0 (the palette at

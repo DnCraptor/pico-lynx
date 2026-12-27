@@ -76,7 +76,9 @@ extern volatile uint32_t graphics_frame_count;
 
 void graphics_set_offset(int x, int y);
 
-// HDMI / VGA / TV-SOFT, GRAPHICSMODE_DEFAULT: Lynx picture scale on the screen
+// HDMI / VGA / TV-SOFT, GRAPHICSMODE_DEFAULT: Lynx picture scale on the screen.
+// The buffer of a vertical game is 102x160: 2x - 204x320, 3x - 306x480, the
+// whole height (no Full).  TV and TFT: 1.5x, 153x240.
 enum graphics_scale_t {
     GRAPHICS_SCALE_2X,      // 2x2 physical pixels per buffer pixel (320x204)
     GRAPHICS_SCALE_3X,      // 3x3 (HDMI: 3 lines, 4/2 pixels in turn - 2-pixel steps; 480x306)

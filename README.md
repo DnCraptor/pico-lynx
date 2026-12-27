@@ -40,10 +40,10 @@ are read by Common.
 | Gamepad / keyboard | Action |
 |---|---|
 | D-pad, arrows, W A S D, NumPad | D-pad |
-| A / B, Z O / X | A / B (Swap AB in the menu) |
-| START, Enter | OPTION 2 |
-| SELECT, Backspace, Esc | OPTION 1 |
-| P | PAUSE |
+| A / B, Z O NumPad 0 / X P NumPad . | A / B (Swap AB in the menu) |
+| START, Enter, NumPad Enter | OPTION 2 |
+| SELECT, Backspace, Esc, NumPad + | OPTION 1 |
+| Space, Pause | PAUSE |
 | START + SELECT, Enter + Backspace | Menu |
 | START + DOWN / START + UP | Quick save / load (current slot) |
 | Ctrl + F1..F8 / Alt + F1..F8 | Save / load slot 1..8 |
@@ -65,10 +65,10 @@ are read by Common.
 ## Menu (the murmHandheld order)
 Return to game, Save state, Load state, Reset to ROM select, Start recording
 game, Play recording game, Demo time / name OSD / timer OSD, Start Demo, the
-settings (Swap AB, TV system and colours on TV-SOFT, Screen, Backplane and
-Skin on RP2350, Gray lines / level on VGA and HDMI, VGA flash line/frame,
-Overclocking with the CPU clock in use), Hard Reset (Return to launcher when
-the launcher started this firmware) last.
+settings (Swap AB, Rotation of the running cartridge, TV system and colours
+on TV-SOFT, Screen, Backplane and Skin on RP2350, Gray lines / level on VGA
+and HDMI, VGA flash line/frame, Overclocking with the CPU clock in use),
+Hard Reset (Return to launcher when the launcher started this firmware) last.
 Items that need a running cartridge are grey without it. From the browser,
 Start / Play recording use the cartridge under the cursor.
 
@@ -78,6 +78,13 @@ drawn with the pens of its palettes, up to 6 palettes when a game changes
 them during the frame, and is shown whole in the vertical blank (three frame
 buffers). VGA, HDMI and TV-SOFT: Screen 2x (320x204), 3x (480x306) or Full
 (4x, 640x408), the aspect kept. TFT and TV: 2x.
+
+Vertical games (Klax, Gauntlet, Raiden, NFL Football, Lexis, Centipede) are
+turned upright, together with the D-pad: 2x (204x320) or 3x (306x480, also
+for Full) without the backplane, 1.5x (153x240) on TFT and TV. "Rotation:
+Auto" knows them by the CRC32 of the cartridge and else takes the rotation
+of the `.lnx` header; OFF, Left (counter-clockwise) and Right (clockwise) are
+for the running cartridge, another one starts with Auto.
 
 ## Backplane (RP2350)
 On RP2350 builds with VGA, HDMI or TV-SOFT a picture of a handheld is drawn

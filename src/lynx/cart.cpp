@@ -52,6 +52,37 @@
 
 #define CART_INC_COUNTER() {if(!mStrobe) mCounter = (mCounter + 1) & 0x07ff;}
 
+// the common CRC32 (zip), a half of a byte at a time: 64 bytes of tables
+ULONG2 crc32_le(ULONG2 crc, const UBYTE *data, ULONG2 size)
+{
+   static const ULONG2 nibble[16] = {
+      0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac, 0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c,
+      0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c, 0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c };
+   crc = ~crc;
+   for (; size; --size) {
+      crc ^= *data++;
+      crc = (crc >> 4) ^ nibble[crc & 15];
+      crc = (crc >> 4) ^ nibble[crc & 15];
+   }
+   return ~crc;
+}
+
+// pico-lynx: the vertical games, by the CRC32 of the image without its header
+// (many dumps have no rotation in the header or no header).  MAME, Mednafen
+// and libretro-handy turn every one of them the same way.
+static const struct { ULONG2 crc; UBYTE rotation; } vertical_games[] = {
+   { 0xa53649f1, CART_ROTATE_LEFT  }, // Klax
+   { 0x4d5d94f4, CART_ROTATE_LEFT  }, // Klax (prototype)
+   { 0x7f0ec7ad, CART_ROTATE_LEFT  }, // Gauntlet - The Third Encounter
+   { 0xdcd723e3, CART_ROTATE_LEFT  }, // Gauntlet - The Third Encounter (beta)
+   { 0xac564baa, CART_ROTATE_LEFT  }, // Gauntlet - The Third Encounter (overdump)
+   { 0x006fd398, CART_ROTATE_RIGHT }, // NFL Football
+   { 0x0271b6e9, CART_ROTATE_RIGHT }, // Lexis
+   { 0x97501709, CART_ROTATE_RIGHT }, // Centipede (prototype)
+   { 0xbcd10c3a, CART_ROTATE_RIGHT }, // Raiden (prototype)
+   { 0x689f31a4, CART_ROTATE_RIGHT }, // Raiden
+};
+
 CCart::CCart(UBYTE *gamedata, ULONG2 gamesize)
 {
    TRACE_CART1("CCart() called with %s",gamefile);
@@ -89,6 +120,8 @@ CCart::CCart(UBYTE *gamedata, ULONG2 gamesize)
          log_printf("No header found: %02X %02X %02X %02X.\n", gamedata[0], gamedata[1], gamedata[2], gamedata[3]);
       }
       mCRC32 = crc32_le(0, gamedata, gamesize);
+      for (const auto &game : vertical_games)
+         if (game.crc == mCRC32) mFileHeader.rotation = game.rotation;
       gCPUBootAddress = 0;
    }
 
@@ -309,11 +342,10 @@ void CCart::CartAddressData(bool data)
    mAddrData=data;
 }
 
+// pico-lynx: the banks are the cartridge image in the flash and homebrew has
+// none: there is no cartridge RAM, writes to bank 1 only count the address on
 inline void CCart::Poke(ULONG2 addr, UBYTE data)
 {
-   if(mBank==bank1 && mWriteEnableBank1) {
-      mCartBank1[addr&mMaskBank1]=data;
-   }
 }
 
 inline UBYTE CCart::Peek(ULONG2 addr)
@@ -337,26 +369,18 @@ void CCart::Poke0A(UBYTE data)
 
 void CCart::Poke1(UBYTE data)
 {
-   if(mWriteEnableBank1) {
-      ULONG2 address= (mShifter << mShiftCount1) + (mCounter & mCountMask1);
-      mCartBank1[address&mMaskBank1]=data;
-   }
    CART_INC_COUNTER();
 }
 
 void CCart::Poke1A(UBYTE data)
 {
-	if(mWriteEnableBank1 && mCartBank1A) {
-       ULONG2 address= (mShifter << mShiftCount1) + (mCounter & mCountMask1);
-       mCartBank1A[address&mMaskBank1]=data;
-	}
 	CART_INC_COUNTER();
 }
 
 UBYTE CCart::Peek0(void)
 {
    ULONG2 address= (mShifter << mShiftCount0) + (mCounter & mCountMask0);
-   UBYTE data=mCartBank0[address&mMaskBank0];
+   UBYTE data=mCartBank0?mCartBank0[address&mMaskBank0]:0xFF;
 
    CART_INC_COUNTER();
 
@@ -376,7 +400,7 @@ UBYTE CCart::Peek0A(void)
 UBYTE CCart::Peek1(void)
 {
    ULONG2 address= (mShifter << mShiftCount1) + (mCounter & mCountMask1);
-   UBYTE data=mCartBank1[address&mMaskBank1];
+   UBYTE data=mCartBank1?mCartBank1[address&mMaskBank1]:0xFF;
 
    CART_INC_COUNTER();
 

@@ -493,8 +493,30 @@ static void __scratch_x("tv_main_loop") main_video_loopTV() {
                     default:
                     case GRAPHICSMODE_DEFAULT: {
                         /* the Lynx picture 160x102 at 2x: 320 samples, 204 lines
-                         * (18..221) */
+                         * (18..221); a vertical game, 102x160: 1.5x, 153 samples
+                         * and all 240 lines */
                         const int w = graphics_buffer.width, h = graphics_buffer.height;
+                        if (h > 120) {
+                            const int row = (y * 171) >> 8; // y * 2 / 3 (y < 240)
+                            const int out_w = w + w / 2, left = (320 - out_w) / 2;
+                            if (row >= h || out_w > 320) {
+                                fast_memset(output_buffer, 200, 320);
+                                output_buffer += 320;
+                                break;
+                            }
+                            const uint8_t* src = input_buffer + row * w;
+                            fast_memset(output_buffer, 200, left);
+                            output_buffer += left;
+                            for (int x = w / 2; x--;) {
+                                const uint8_t a = *src++, b = *src++;
+                                *output_buffer++ = a < 240 ? a : 0;
+                                *output_buffer++ = a < 240 ? a : 0;
+                                *output_buffer++ = b < 240 ? b : 0;
+                            }
+                            fast_memset(output_buffer, 200, 320 - left - out_w);
+                            output_buffer += 320 - left - out_w;
+                            break;
+                        }
                         const int top = (240 - 2 * h) / 2;
                         const int r = (y - top) >> 1;
                         if (input_buffer == NULL || y < top || r >= h || 2 * w > 320) {
