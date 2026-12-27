@@ -9,6 +9,10 @@
 // CPU clock: the lynx default (378 MHz, frequencies[] in src/main.cpp);
 // this HDMI driver runs at 378 MHz on z0p2 (pico-gamate uses the same driver)
 
+// QSPI PSRAM on QMI CS1 (src/psram.c): probed at start, used for the cartridges if found
+#define PSRAM_CS1_GPIO_RP2350A 8
+#define PSRAM_CS1_GPIO_RP2350B 47
+
 // 16 MB flash
 #ifndef PICO_FLASH_SIZE_BYTES
 #define PICO_FLASH_SIZE_BYTES (16 * 1024 * 1024)

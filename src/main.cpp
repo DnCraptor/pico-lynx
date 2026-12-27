@@ -22,8 +22,10 @@
 #include "audio.h"
 #include "activity_led.h"
 #include "clocks.h"
+#include "psram.h"
 #if PICO_RP2350
 #include "flash_config.h"
+#include <hardware/xip_cache.h>
 #endif
 
 #include "nespad.h"
@@ -46,7 +48,9 @@
 extern "C" const uint8_t __flash_binary_end[];
 extern "C" char __flash_binary_start;
 #define FLASH_TARGET_OFFSET (((((uintptr_t)__flash_binary_end - XIP_BASE) / FLASH_SECTOR_SIZE) + 4) * FLASH_SECTOR_SIZE)
-static const uintptr_t rom = XIP_BASE + FLASH_TARGET_OFFSET;
+#define FLASH_ROM (XIP_BASE + FLASH_TARGET_OFFSET)
+/* the loaded cartridge: in flash, or in the QSPI PSRAM when there is one */
+static uintptr_t rom = FLASH_ROM;
 
 #define AUDIO_SAMPLE_RATE HANDY_AUDIO_SAMPLE_FREQ
 #define AUDIO_BUFFER_LENGTH HANDY_AUDIO_BUFFER_LENGTH
@@ -117,8 +121,9 @@ static void lynx_run_install_order() {
 #endif
 
 /* ------------------------------------------------------------------------
- * The cartridge: in flash after the firmware, its metadata in the sector
- * before it (written last), so it survives power-off.
+ * The cartridge: in the QSPI PSRAM (RP2350, until power-off or reset), else
+ * in flash after the firmware, its metadata in the sector before it (written
+ * last), so it survives power-off.
  * ---------------------------------------------------------------------- */
 char filename[256] = {};
 static size_t rom_size = 0;
@@ -188,6 +193,7 @@ static bool load_cached_rom() {
         !header->name[0] || !memchr(header->name, '\0', sizeof(header->name))) {
         return false;
     }
+    rom = FLASH_ROM;
     rom_size = header->size;
     strcpy(filename, header->name);
     return true;
@@ -282,6 +288,7 @@ static void __no_inline_not_in_flash_func(lynx_safe_reset)() {
     watchdog_enable(100, true); // failsafe while lowering clk_sys
     save_and_disable_interrupts();
 #if PICO_RP2350
+    lynx_psram_prepare_reset(); // out of the QPI mode, CS1 released
     set_sys_clock_khz(150000, false);
     vreg_set_voltage(VREG_VOLTAGE_1_10);
     sleep_ms(10);
@@ -900,8 +907,41 @@ static bool flash_put_sector(const uint32_t offset, const uint8_t* buffer, const
     return memcmp(mapped, buffer, FLASH_SECTOR_SIZE) == 0;
 }
 
-/* The cartridge goes to flash after the firmware; the metadata sector
-   before it is written last.  Uses the shared `file` / `lynx_info`. */
+#if PICO_RP2350
+/* The cartridge to the PSRAM: no erase, no wear of the flash.  Written through
+   the uncached alias, so the XIP cache has no dirty lines of it; the lines of
+   the cartridge before are dropped at the end. */
+static bool psram_put_file(FIL *from, const size_t size) {
+    auto *const dst = (uint8_t *)LYNX_PSRAM_UNCACHED_BASE;
+    size_t done = 0;
+    while (done < size) {
+        const UINT count = size - done < FLASH_SECTOR_SIZE ? (UINT)(size - done) : FLASH_SECTOR_SIZE;
+        UINT bytes_read = 0;
+        if (f_read(from, dst + done, count, &bytes_read) != FR_OK || bytes_read != count) break;
+        done += count;
+    }
+    const bool ok = done == size;
+    // the rest of the last sector as in the flash
+    for (; ok && (done & (FLASH_SECTOR_SIZE - 1)); ++done) *(volatile uint8_t *)(dst + done) = 0xff;
+    __dsb();
+    xip_cache_invalidate_range(LYNX_PSRAM_BASE - XIP_BASE,
+                               (size + FLASH_SECTOR_SIZE - 1) & ~(size_t)(FLASH_SECTOR_SIZE - 1));
+    return ok;
+}
+#endif
+
+/* The cartridge goes to the PSRAM when there is one, else to flash after the
+   firmware; the metadata sector before it is written last.  Uses the shared
+   `file` / `lynx_info`. */
+static void rom_loaded(const char *path) {
+    rom_image_damaged = false;
+    rotation_mode = ROTATION_AUTO; // the menu item was for the cartridge before
+    snprintf(rom_dir, sizeof(rom_dir), "%s", path);
+    if (char *slash = strrchr(rom_dir, '\\')) *slash = '\0';
+    else rom_dir[0] = '\0';
+    ++game_load_generation;
+}
+
 bool filebrowser_loadfile(const char path[256]) {
     const int window_w = (int)TEXTMODE_COLS < 43 ? (int)TEXTMODE_COLS : 43;
     const int window_y = (TEXTMODE_ROWS - 5) / 2;
@@ -910,8 +950,10 @@ bool filebrowser_loadfile(const char path[256]) {
     draw_window("Loading ROM", window_x, window_y, window_w, 5);
 
     FILINFO &fileinfo = lynx_info;
-    if (f_stat(path, &fileinfo) != FR_OK ||
-        !valid_rom_size(fileinfo.fsize) ||
+    const bool found = f_stat(path, &fileinfo) == FR_OK;
+    const bool use_psram = found && lynx_psram_available() &&
+                           fileinfo.fsize >= 16 && fileinfo.fsize <= lynx_psram_size();
+    if (!found || !(use_psram || valid_rom_size(fileinfo.fsize)) ||
         f_open(&file, path, FA_READ) != FR_OK) {
         draw_text("ERROR: Cannot load ROM", window_x + 1, window_y + 2, 13, 1);
         sleep_ms(demo_active ? 800 : 1500);
@@ -930,7 +972,30 @@ bool filebrowser_loadfile(const char path[256]) {
     }
     memcpy(header.name, fileinfo.fname, name_len + 1);
 
-    draw_text("Loading...", window_x + 1, window_y + 2, 10, 1);
+    draw_text(use_psram ? "Loading into QSPI PSRAM..." : "Loading into Flash...",
+              window_x + 1, window_y + 2, 10, 1);
+
+#if PICO_RP2350
+    if (use_psram) {
+        if (rom == LYNX_PSRAM_BASE) { // the running cartridge is overwritten from here
+            rom_size = 0;
+            rom_image_damaged = true;
+        }
+        const bool loaded = psram_put_file(&file, header.size);
+        f_close(&file);
+        if (!loaded) {
+            draw_window("Loading ROM", window_x, window_y, window_w, 5);
+            draw_text("ERROR: ROM read failed", window_x + 1, window_y + 2, 13, 1);
+            sleep_ms(1500);
+            return false;
+        }
+        rom = LYNX_PSRAM_BASE;
+        rom_size = header.size;
+        strcpy(filename, header.name);
+        rom_loaded(path);
+        return true;
+    }
+#endif
 
     /* the sector buffer lives in the tail of SCREEN, behind the text mode */
     uint8_t* const buffer = &SCREEN[0][0] + sizeof(SCREEN) - FLASH_SECTOR_SIZE;
@@ -973,12 +1038,7 @@ bool filebrowser_loadfile(const char path[256]) {
         sleep_ms(1500);
         return false;
     }
-    rom_image_damaged = false;
-    rotation_mode = ROTATION_AUTO; // the menu item was for the cartridge before
-    snprintf(rom_dir, sizeof(rom_dir), "%s", path);
-    if (char *slash = strrchr(rom_dir, '\\')) *slash = '\0';
-    else rom_dir[0] = '\0';
-    ++game_load_generation;
+    rom_loaded(path);
     return true;
 }
 
@@ -1241,7 +1301,8 @@ static void __noinline filebrowser(const bool in_game) {
         browser_active = true;
         ui_input_flush();
         ch_services::input = 0;
-        ui_browser_set_storage_services(CH_UI_STORAGE_FLASH);
+        ui_browser_set_storage_services(lynx_psram_available() ? CH_UI_STORAGE_FLASH | CH_UI_STORAGE_PSRAM
+                                                               : CH_UI_STORAGE_FLASH);
         const bool bound = ui_video_bind(&video);
 #if CH_EMBEDDED_RESIDENT
         if (bound && launcher_install_failed) { // the order of the last start was not done
@@ -1570,7 +1631,7 @@ static void quick_save_load(input_bits_t &pad) {
 }
 
 /* ------------------------------------------------------------------------
- * Overclocking (CPU, VREG, flash), as in the other murmHandheld emulators:
+ * Overclocking (CPU, VREG, flash, PSRAM), as in the other murmHandheld emulators:
  * /.config/lynx/<platform>/<video>/clocks.cfg
  * ---------------------------------------------------------------------- */
 #if PICO_RP2350
@@ -1589,16 +1650,20 @@ static const int16_t volt_opts[] = { CLOCKS_VOLTAGE_AUTO };
 #define CONFIG_FLASH_KEY "flash_div"
 #endif
 
+static const uint16_t psram_opts[] = { 66, 84, 100, 133, 166 }; // MHz limits
+
 struct clock_settings_t {
     uint16_t cpu, flash;
     int16_t voltage;
+    uint16_t psram;
     bool operator==(const clock_settings_t& o) const {
-        return cpu == o.cpu && flash == o.flash && voltage == o.voltage;
+        return cpu == o.cpu && flash == o.flash && voltage == o.voltage && psram == o.psram;
     }
 };
 
 // 252 MHz: the firmware's former start clock (Overclocking: 252)
-static constexpr clock_settings_t clocks_default = { 252, CLOCKS_FLASH_DEFAULT, CLOCKS_VOLTAGE_AUTO };
+static constexpr clock_settings_t clocks_default = { 252, CLOCKS_FLASH_DEFAULT, CLOCKS_VOLTAGE_AUTO,
+                                                     LYNX_PSRAM_DEFAULT_MHZ };
 static clock_settings_t clocks_now = clocks_default;
 
 template<typename T, size_t N>
@@ -1616,14 +1681,15 @@ static bool clocks_load_config(clock_settings_t& result) {
     const FRESULT fr = f_read(&file, data, sizeof data - 1, &got);
     const FRESULT close_fr = f_close(&file);
     if (fr != FR_OK || close_fr != FR_OK || !got || got == sizeof data - 1) return false;
-    unsigned cpu, flash;
+    unsigned cpu, flash, psram = LYNX_PSRAM_DEFAULT_MHZ; // no psram_freq in the files up to v2.2.5
     int voltage;
-    if (sscanf(data, "cpu_freq=%u\n" CONFIG_FLASH_KEY "=%u\nvoltage=%d", &cpu, &flash, &voltage) != 3)
+    if (sscanf(data, "cpu_freq=%u\n" CONFIG_FLASH_KEY "=%u\nvoltage=%d\npsram_freq=%u",
+               &cpu, &flash, &voltage, &psram) < 3)
         return false;
     if (clock_index(cpu_freqs, (int)cpu) == 0xff || clock_index(flash_opts, (int)flash) == 0xff ||
-        clock_index(volt_opts, voltage) == 0xff)
+        clock_index(volt_opts, voltage) == 0xff || clock_index(psram_opts, (int)psram) == 0xff)
         return false;
-    result = { (uint16_t)cpu, (uint16_t)flash, (int16_t)voltage };
+    result = { (uint16_t)cpu, (uint16_t)flash, (int16_t)voltage, (uint16_t)psram };
     return true;
 }
 
@@ -1631,8 +1697,10 @@ static bool clocks_save_config() {
     char data[96];
     if (sd_mount() != FR_OK) return false;
     config_file_path(pathname, sizeof pathname, "clocks.cfg", true);
-    const int len = snprintf(data, sizeof data, "cpu_freq=%u\r\n" CONFIG_FLASH_KEY "=%u\r\nvoltage=%d\r\n",
-        (unsigned)clocks_now.cpu, (unsigned)clocks_now.flash, (int)clocks_now.voltage);
+    const int len = snprintf(data, sizeof data,
+        "cpu_freq=%u\r\n" CONFIG_FLASH_KEY "=%u\r\nvoltage=%d\r\npsram_freq=%u\r\n",
+        (unsigned)clocks_now.cpu, (unsigned)clocks_now.flash, (int)clocks_now.voltage,
+        (unsigned)clocks_now.psram);
     if (len <= 0 || len >= (int)sizeof data) return false;
     if (f_open(&file, pathname, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;
     UINT written = 0;
@@ -1650,6 +1718,8 @@ static bool clocks_apply(const clock_settings_t& s) {
     const bool ok = clocks_set(s.cpu, s.flash, s.voltage);
     if (ok) {
         clocks_now = s;
+        lynx_psram_set_max_mhz(s.psram);
+        lynx_psram_reclock();
         graphics_reclock();
         i2s_reclock(&i2s_config);
         ch_services_reclock(); // gamepad, keyboard and SD of Common
@@ -1683,20 +1753,22 @@ static uint8_t menu_buttons() {
 }
 
 static void __noinline clocks_menu() {
-    enum { ITEM_CPU, ITEM_VOLT, ITEM_FLASH };
-    uint8_t items[3];
+    enum { ITEM_CPU, ITEM_VOLT, ITEM_FLASH, ITEM_PSRAM };
+    uint8_t items[4];
     unsigned count = 0;
     items[count++] = ITEM_CPU;
 #if PICO_RP2350
     items[count++] = ITEM_VOLT;
 #endif
     items[count++] = ITEM_FLASH;
+    if (lynx_psram_available()) items[count++] = ITEM_PSRAM;
 
-    uint8_t cpu_idx, flash_idx, volt_idx;
+    uint8_t cpu_idx, flash_idx, volt_idx, psram_idx;
     const auto sync = [&]() {
         cpu_idx = clock_index(cpu_freqs, clocks_now.cpu, 0);
         flash_idx = clock_index(flash_opts, clocks_now.flash, 0);
         volt_idx = clock_index(volt_opts, clocks_now.voltage, 0);
+        psram_idx = clock_index(psram_opts, clocks_now.psram, 0);
     };
     sync();
     bool applied = false;
@@ -1723,12 +1795,14 @@ static void __noinline clocks_menu() {
         switch (items[cursor]) {
             case ITEM_VOLT: value = &volt_idx; max = count_of(volt_opts) - 1; break;
             case ITEM_FLASH: value = &flash_idx; max = count_of(flash_opts) - 1; break;
+            case ITEM_PSRAM: value = &psram_idx; max = count_of(psram_opts) - 1; break;
             default: break;
         }
         if ((pressed & MENU_BTN_RIGHT) && *value < max) ++*value;
         if ((pressed & MENU_BTN_LEFT) && *value) --*value;
         if (pressed & (MENU_BTN_A | MENU_BTN_START)) {
-            const clock_settings_t selected = { cpu_freqs[cpu_idx], flash_opts[flash_idx], volt_opts[volt_idx] };
+            const clock_settings_t selected = { cpu_freqs[cpu_idx], flash_opts[flash_idx],
+                                                volt_opts[volt_idx], psram_opts[psram_idx] };
             if (clocks_apply(selected)) {
                 applied = true;
                 draw_text("Applied                    ", 2, 22, 10, 0);
@@ -1759,8 +1833,20 @@ static void __noinline clocks_menu() {
         snprintf(line, sizeof line, "  Flash: %3lu MHz     ",
                  (unsigned long)((clocks_flash_hz() + MHZ / 2) / MHZ));
         draw_text(line, 2, 9, 6, 0);
-        draw_text("Left/Right: change A/Start: apply", 2, 12, 7, 0);
-        draw_text("B/Esc: back and save applied clocks", 2, 13, 7, 0);
+#if PICO_RP2350
+        if (lynx_psram_available()) {
+            snprintf(line, sizeof line, "PSRAM max: %3u MHz", (unsigned)psram_opts[psram_idx]);
+            draw_text(line, 2, 11, colour(ITEM_PSRAM), bg(ITEM_PSRAM));
+            snprintf(line, sizeof line, "  PSRAM: %3lu MHz, %u MB   ",
+                     (unsigned long)((lynx_psram_clock_hz() + MHZ / 2) / MHZ),
+                     (unsigned)(lynx_psram_size() >> 20));
+            draw_text(line, 2, 12, 6, 0);
+        } else {
+            draw_text("PSRAM: not found", 2, 11, 6, 0);
+        }
+#endif
+        draw_text("Left/Right: change A/Start: apply", 2, 15, 7, 0);
+        draw_text("B/Esc: back and save applied clocks", 2, 16, 7, 0);
         draw_text("No picture: Ctrl+Home to reset", 2, 18, 7, 0);
         draw_text("Or hold Select while powering on", 2, 19, 7, 0);
         sleep_ms(25);
@@ -2295,6 +2381,7 @@ int main() {
     detect_flash_size(); // before the clocks change and core 1 starts
     if (!clocks_set(clocks_default.cpu, clocks_default.flash, clocks_default.voltage))
         clocks_now.cpu = (uint16_t)(clock_get_hz(clk_sys) / MHZ);
+    lynx_psram_init(); // QMI CS1, before core 1 starts: the probe blocks XIP for a moment
     strcpy(rom_dir, HOME_DIR);
     strcpy(demo_dir, HOME_DIR);
     strcpy(fb_location.directory, HOME_DIR);
@@ -2305,6 +2392,10 @@ int main() {
     ch_keyboard_set_report_hook(process_kbd_report);
     ch_services_input_use_core1();
     ch_services_input_init();
+#if PICO_RP2350
+    // the pad pins of a board may not take CS1 from the PSRAM (as pico-nes)
+    if (lynx_psram_cs1_gpio() >= 0) gpio_set_function((uint)lynx_psram_cs1_gpio(), GPIO_FUNC_XIP_CS1);
+#endif
 
     if (sd_mount() == FR_OK) {
         f_mkdir(HOME_DIR);
@@ -2313,7 +2404,9 @@ int main() {
         if (launcher_install_failed) f_unlink(CH_HANDOFF_REQUEST_FILE); // the order was not done
 #endif
     }
-    if (load_cached_rom())
+    // With a PSRAM the flash can only hold a cartridge of an older version:
+    // it is not offered as the previous one (as pico-gameboy)
+    if (!lynx_psram_available() && load_cached_rom())
         snprintf(fb_location.filename, sizeof(fb_location.filename), "%.255s", filename);
 
     critical_section_init(&frame_lock);

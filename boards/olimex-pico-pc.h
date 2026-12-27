@@ -8,6 +8,10 @@
 
 #define PICO_PC 1
 
+// QSPI PSRAM on QMI CS1 (src/psram.c): probed at start, used for the cartridges if found
+#define PSRAM_CS1_GPIO_RP2350A 8
+#define PSRAM_CS1_GPIO_RP2350B 47
+
 // SDCARD
 #define SDCARD_PIN_SPI0_SCK 6
 #define SDCARD_PIN_SPI0_MOSI 7

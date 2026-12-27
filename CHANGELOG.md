@@ -1,3 +1,8 @@
+# v2.2.6
+
+- RP2350 with a QSPI PSRAM: the cartridges are loaded there, as in pico-nes and pico-gameboy, and not written to the flash; after power off or a reset a cartridge is chosen anew
+- Overclocking: the clock and the size of the PSRAM, its speed limit (`psram_freq` in `clocks.cfg`), or "PSRAM: not found"
+
 # v2.2.5
 
 - Menu: Overclocking shows the flash clock in use next to the CPU clock

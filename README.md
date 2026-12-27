@@ -121,9 +121,16 @@ the browser is copied to `/.config/lynx/backplane.lxbp` and becomes "Skin:
 CUSTOM"; delete that file to have the built-in one only.
 
 ## Cartridges
-`.lnx` images (and the headerless `.lyx`), `.o` / `.com` homebrew. The
-cartridge goes to the flash after the firmware and stays there after power
-off. The EEPROM of a cartridge (its type from the `.lnx` header) is kept in
+`.lnx` images (and the headerless `.lyx`), `.o` / `.com` homebrew. On an
+RP2350 board with a QSPI PSRAM the cartridge is loaded there: no wait for the
+flash to be erased, no wear. It is gone after power off or a reset, so the
+browser then has no "previous" cartridge. Without a PSRAM it goes to the
+flash after the firmware and stays there after power off. The window of the
+loader names the one in use. The PSRAM is looked for at start on GPIO 19
+(Murmulator 1.x) or GPIO 8 (Murmulator 2.0, Olimex, PiZero), on RP2350B on
+GPIO 47.
+
+The EEPROM of a cartridge (its type from the `.lnx` header) is kept in
 `/.config/lynx/<cartridge>.eep`: written once the game changed it, when the
 menu or the browser opens and every 5 seconds (not during the Demo or a
 replay).
@@ -144,9 +151,10 @@ movie from there. Demo plays the cartridges of a folder one after another
 for the "Demo time", with the name and the time left on screen.
 
 ## Overclocking
-Menu -> Overclocking: CPU clock, voltage (RP2350) and flash speed, applied at
-once and saved when they work. The menu item shows the CPU and flash clocks
-in use. The default is 252 MHz.
+Menu -> Overclocking: CPU clock, voltage (RP2350), flash speed and PSRAM
+speed (when there is one, else "PSRAM: not found"), applied at once and saved
+when they work. The menu item shows the CPU and flash clocks in use. The
+default is 252 MHz.
 
 ## Activity LED
 The built-in LED is on only while the SD card is accessed or the flash is
