@@ -86,7 +86,7 @@ Return to game, Save state, Load state, Reset to ROM select, Start recording
 game, Play recording game, Demo time / name OSD / timer OSD, Start Demo, the
 settings (Swap AB, Rotation of the running cartridge, TV system and colours
 on TV-SOFT, Screen, Backplane and Skin on RP2350, Gray lines / level on VGA
-and HDMI, VGA flash line/frame, Overclocking with the CPU clock in use),
+and HDMI, VGA flash line/frame, Overclocking with the clocks in use),
 Hard Reset (Return to launcher when the launcher started this firmware) last.
 Items that need a running cartridge are grey without it. From the browser,
 Start / Play recording use the cartridge under the cursor.
@@ -145,8 +145,8 @@ for the "Demo time", with the name and the time left on screen.
 
 ## Overclocking
 Menu -> Overclocking: CPU clock, voltage (RP2350) and flash speed, applied at
-once and saved when they work. The menu item shows the CPU clock in use. The
-default is 252 MHz.
+once and saved when they work. The menu item shows the CPU and flash clocks
+in use. The default is 252 MHz.
 
 ## Activity LED
 The built-in LED is on only while the SD card is accessed or the flash is

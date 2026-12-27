@@ -1,3 +1,7 @@
+# v2.2.5
+
+- Menu: Overclocking shows the flash clock in use next to the CPU clock
+
 # v2.2.4
 
 - The launcher is no longer written to the top flash when the emulator starts: it stays inside the firmware and is copied there only to flash another `.uf2` chosen in the browser (as pico-nes; pico-launcher ce9395a)

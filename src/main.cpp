@@ -1836,7 +1836,7 @@ static const MenuItem menu_items[] = {
     { "Flash line: %s", ARRAY, &settings.flash_line, nullptr, 1, { "NO ", "YES" } },
     { "Flash frame: %s", ARRAY, &settings.flash_frame, nullptr, 1, { "NO ", "YES" } },
 #endif
-    { "Overclocking: %u MHz", CLOCKS, nullptr, nullptr, 0, {} }, // the clock now
+    { "Overclocking: %u, flash %lu MHz", CLOCKS, nullptr, nullptr, 0, {} }, // the clocks now
     { "Hard Reset", HARD_RESET, nullptr, nullptr, 0, {} },
 };
 #define MENU_ITEMS_NUMBER (sizeof(menu_items) / sizeof (MenuItem))
@@ -2039,7 +2039,8 @@ void __noinline menu(bool running = true) {
                     snprintf(result, TEXTMODE_COLS, item->text, item->value_list[*(uint8_t *) item->value]);
                     break;
                 case CLOCKS:
-                    snprintf(result, TEXTMODE_COLS, item->text, (unsigned)clocks_now.cpu);
+                    snprintf(result, TEXTMODE_COLS, item->text, (unsigned)clocks_now.cpu,
+                             (unsigned long)((clocks_flash_hz() + MHZ / 2) / MHZ));
                     break;
                 case HARD_RESET:
                     snprintf(result, TEXTMODE_COLS, "%s", return_to_launcher ? "Return to launcher" : item->text);
