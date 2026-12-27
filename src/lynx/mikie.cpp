@@ -3041,8 +3041,11 @@ inline void __time_critical_func(CMikie::Update)(void)
    // If sound is enabled then update the sound subsystem
    //
    if(gAudioEnabled) {
-      UpdateCalcSound();
+      // pico-lynx: first the samples up to now with the levels that were on
+      // since the last update, then the new levels.  The other way round every
+      // edge moved back to the last timer event (up to a line, 159 us).
       UpdateSound();
+      UpdateCalcSound();
    }
 
    //			TRACE_MIKIE1("Update() - NextTimerEvent = %012d",gNextTimerEvent);
@@ -3423,11 +3426,15 @@ inline void CMikie::UpdateSound(void)
    }
 
 
+   // pico-lynx: the buffer is not a ring: the samples of a frame from its start,
+   // the front end takes them after UpdateFrame() and sets the pointer to 0.
+   // A frame longer than the buffer (display off, loading) loses its tail.
    for(; samples > 0; --samples)
    {
-      gAudioBuffer[gAudioBufferPointer++] = cur_lsample << 5;
-      gAudioBuffer[gAudioBufferPointer++] = cur_rsample << 5;
-      gAudioBufferPointer %= HANDY_AUDIO_BUFFER_LENGTH;
+      if (gAudioBufferPointer < HANDY_AUDIO_BUFFER_LENGTH) {
+         gAudioBuffer[gAudioBufferPointer++] = cur_lsample << 5;
+         gAudioBuffer[gAudioBufferPointer++] = cur_rsample << 5;
+      }
       gAudioLastUpdateCycle += HANDY_AUDIO_SAMPLE_PERIOD;
    }
 

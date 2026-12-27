@@ -47,10 +47,6 @@ are read by Common.
 | START + SELECT, Enter + Backspace | Menu |
 | START + DOWN / START + UP | Quick save / load (current slot) |
 | Ctrl + F1..F8 / Alt + F1..F8 | Save / load slot 1..8 |
-| F6 | A random palette on the fly (shown only) |
-| F7 | A random CUSTOM palette, linked to the game |
-| F8 | Link the palette on screen to the game |
-| F9 | The console's colours |
 | F10 | Game -> browser -> settings -> game |
 | Ctrl + Home | Restart with the firmware's clocks (also: SELECT held at power-on) |
 | Ctrl + Alt + Del | Reboot |
@@ -71,8 +67,8 @@ Return to game, Save state, Load state, Reset to ROM select, Start recording
 game, Play recording game, Demo time / name OSD / timer OSD, Start Demo, the
 settings (Swap AB, TV system and colours on TV-SOFT, Screen, Backplane and
 Skin on RP2350, Gray lines / level on VGA and HDMI, VGA flash line/frame,
-Palette, Link palette to game, Clocks), Unlink all sticky game palettes,
-Hard Reset (Return to launcher when the launcher started this firmware) last.
+Overclocking with the CPU clock in use), Hard Reset (Return to launcher when
+the launcher started this firmware) last.
 Items that need a running cartridge are grey without it. From the browser,
 Start / Play recording use the cartridge under the cursor.
 
@@ -83,23 +79,18 @@ them during the frame, and is shown whole in the vertical blank (three frame
 buffers). VGA, HDMI and TV-SOFT: Screen 2x (320x204), 3x (480x306) or Full
 (4x, 640x408), the aspect kept. TFT and TV: 2x.
 
-## Palette
-Original (the console's colours) or CUSTOM: the colours with their hue
-turned and their saturation scaled, brightness kept. A palette linked to a
-game (F7, F8, "Link palette to game") is in `/.config/lynx/<game>.ini` and
-is used for that game only; the settings keep their own. "Unlink all sticky
-game palettes" moves the `.ini` files to `/.config/lynx/unlinked/`.
-
 ## Backplane (RP2350)
 On RP2350 builds with VGA, HDMI or TV-SOFT a picture of a handheld is drawn
 around the game at 2x and 3x ("Backplane: ON"; Full has none; RP2040 has no
-RAM for its cells). The files are the backplanes of pico-gameboy with the
-Lynx game windows (`.lxbp`: magic `LXBP`, the same layout as `.gbbp`; the
+RAM for its cells). The files have the format of the backplanes of
+pico-gameboy, with the Lynx game windows (`.lxbp`: magic `LXBP`, the same layout as `.gbbp`; the
 window is 160x102 cells from row 69 at 2x and 240x153 cells from row 43 at
 3x, centred): `tools/make_lxbp.py` makes one from any picture, as
 `make_gbbp.py` of pico-gameboy (see its tools README). The built-in one
 (`sd-card/LYNX/lynx-black.lxbp`, packed into the firmware at build time with
-Python 3) is drawn by `tools/make_lynx_backplane.py`. A `.lxbp` selected in
+Python 3) is a Lynx II, the front as far as it fits around the game at 2x
+and the panel around the screen at 3x; `tools/make_lynx_backplane.py` draws
+the two pictures. A `.lxbp` selected in
 the browser is copied to `/.config/lynx/backplane.lxbp` and becomes "Skin:
 CUSTOM"; delete that file to have the built-in one only.
 
@@ -116,7 +107,7 @@ Everything of the emulator is in `/.config/lynx/` on the SD card: save
 states (`<cartridge>.save`, `<cartridge>_<slot>.save`), the EEPROM of the
 cartridges (`<cartridge>.eep`), the settings
 (`<platform>/<video>/emulator.cfg`, with `clocks.cfg`), the installed
-backplane (`backplane.lxbp`), the game palettes and the recordings
+backplane (`backplane.lxbp`) and the recordings
 (`replay/<cartridge>.lxr`). States and Swap AB of older versions
 (`\LYNX\*.save`, `\LYNX\emulator.cfg`) are still read.
 
@@ -126,10 +117,10 @@ state keeps the movie position: loading it during recording continues the
 movie from there. Demo plays the cartridges of a folder one after another
 for the "Demo time", with the name and the time left on screen.
 
-## Clocks
-Menu -> Clocks: CPU clock, voltage (RP2350) and flash speed, applied at once
-and saved when they work (replaces the former Overclocking item). The default
-is 252 MHz.
+## Overclocking
+Menu -> Overclocking: CPU clock, voltage (RP2350) and flash speed, applied at
+once and saved when they work. The menu item shows the CPU clock in use. The
+default is 252 MHz.
 
 ## Activity LED
 The built-in LED is on only while the SD card is accessed or the flash is

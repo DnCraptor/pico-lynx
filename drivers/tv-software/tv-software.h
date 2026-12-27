@@ -14,7 +14,7 @@
 #define TEXTMODE_COLS getCols()
 size_t getCols(void);
 #define TEXTMODE_ROWS 30
-#define RGB888(r, g, b) ((r<<16) | (g << 8 ) | b )
+#define RGB888(r, g, b) (((r) << 16) | ((g) << 8) | (b))
 
 typedef enum g_out_TV_t {
     g_TV_OUT_PAL,

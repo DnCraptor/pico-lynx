@@ -1,3 +1,12 @@
+# v2.2.2
+
+- Colours: the red of the game was taken from its green and the green from its red (VGA, HDMI, TV, TV-SOFT)
+- Sound: every frame plays exactly the samples it made, in their order (blocks of 367 were cut from a ring of 392), and an output change is placed at its own time
+- Games with another frame rate than 60 Hz (75 Hz) run at their own speed
+- Menu: Overclocking (was Clocks) shows the CPU clock in use
+- No palettes: Palette, Link palette to game, Unlink all sticky game palettes and F6..F9 are gone, the colours are the console's
+- The built-in backplane is a Lynx II
+
 # v2.2.0
 
 - pico-launcher Common: the file browser, SD, keyboard, NES/SNES/USB pads and I2C joysticks; the embedded Resident (RP2040, RP2350), UF2 handoff, Return to launcher

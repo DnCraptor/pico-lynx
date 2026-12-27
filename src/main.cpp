@@ -2,7 +2,6 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
-#include <cmath>
 #include <cctype>
 #include <strings.h>
 #include <hardware/flash.h>
@@ -12,7 +11,6 @@
 #include <hardware/sync.h>
 #include <pico/multicore.h>
 #include <pico/stdlib.h>
-#include <pico/rand.h>
 #include <pico/critical_section.h>
 #if PICO_RP2350
 #include <hardware/structs/qmi.h>
@@ -207,9 +205,7 @@ typedef struct __attribute__((packed)) {
     uint8_t demo_duration;  // 15 s .. 10 min
     uint8_t demo_name;      // Demo name OSD
     uint8_t demo_timer;     // Demo timer OSD
-    uint8_t palette;        // 0: the console's colours, 1: CUSTOM
-    uint16_t custom_hue;    // CUSTOM: 0..359 degrees
-    uint8_t custom_sat;     // CUSTOM: 50..150 %
+    uint8_t reserved[4];    // was the palette (v2.2.0, v2.2.1): the layout of the file is kept
     uint8_t save_slot;
     uint8_t screen_scale;   // VGA / HDMI / TV-SOFT: 2x, 3x, Full (4x)
     uint8_t backplane;      // RP2350, VGA / HDMI / TV-SOFT: the picture around the game (2x, 3x)
@@ -220,7 +216,7 @@ typedef struct __attribute__((packed)) {
     uint8_t tv_color;
 } SETTINGS;
 
-static SETTINGS settings = { 1, 0, 1, 1, 0, 1, 1, 0, 0, 100, 0, 1, 1, BACKPLANE_CUSTOM, 0, 1, 0, 1 };
+static SETTINGS settings = { 1, 0, 1, 1, 0, 1, 1, {}, 0, 1, 1, BACKPLANE_CUSTOM, 0, 1, 0, 1 };
 
 /* RAM is short on RP2040: one file object, one file info and one path for
    the loader, the settings, the states, Demo and the menu, used one after
@@ -318,11 +314,7 @@ static bool key_pressed(hid_keyboard_report_t const* report, hid_keyboard_report
 volatile bool altPressed = false;
 volatile bool ctrlPressed = false;
 volatile uint8_t fxPressedV = 0;
-static volatile bool palette_random_requested = false;         // F6
-static volatile bool palette_random_persist_requested = false; // F7
-static volatile bool palette_save_requested = false;           // F8
-static volatile bool palette_default_requested = false;        // F9
-static volatile bool filebrowser_toggle_requested = false;     // F10
+static volatile bool filebrowser_toggle_requested = false; // F10
 static volatile bool browser_active = false;
 
 /* Called by Common's keyboard poll (core1 loop, not an IRQ): from flash */
@@ -367,27 +359,17 @@ void process_kbd_report(hid_keyboard_report_t const *report, hid_keyboard_report
                 break;
             }
         }
-    } else {
-        if (key_pressed(report, prev_report, HID_KEY_F6)) palette_random_requested = true;
-        if (key_pressed(report, prev_report, HID_KEY_F7)) palette_random_persist_requested = true;
-        if (key_pressed(report, prev_report, HID_KEY_F8)) palette_save_requested = true;
-        if (key_pressed(report, prev_report, HID_KEY_F9)) palette_default_requested = true;
     }
     if (key_pressed(report, prev_report, HID_KEY_F10)) filebrowser_toggle_requested = true;
 }
 
 /* ------------------------------------------------------------------------
- * Colours: the console's ones, or CUSTOM: their hue turned and saturation
- * scaled with the brightness kept (YIQ), so a game stays readable.  F6 shows
- * a random turn only; F7 makes it the game's CUSTOM palette.  The pens of a
- * frame are palette slots 0..95 (6 colour banks of 16), set by the render
- * core in the vertical blank, with the frame they belong to.
+ * Colours: the console's ones.  The pens of a frame are palette slots 0..95
+ * (6 colour banks of 16), set by the render core in the vertical blank, with
+ * the frame they belong to.
  * ---------------------------------------------------------------------- */
 #define PEN_SLOTS (CMikie::PEN_BANKS * 16)
-static bool palette_temp_active = false;
-static uint16_t palette_temp_hue = 0;
-static uint8_t palette_temp_sat = 100;
-static volatile bool hw_pal_invalid = true; // the colour settings changed: all slots again
+static volatile bool hw_pal_invalid = true; // all slots again (palette_apply)
 static uint32_t hw_pal[PEN_SLOTS];          // what the video driver holds (render core)
 #if !(VGA || HDMI || SOFTTV)
 /* TFT / TV: the OSD text is drawn into the frame with these slots */
@@ -395,35 +377,10 @@ static uint32_t hw_pal[PEN_SLOTS];          // what the video driver holds (rend
 #define OSD_BG 97
 #endif
 
-static uint32_t turn_color(const uint32_t c, const uint16_t hue, const uint8_t sat) {
-    if (hue == 0 && sat == 100) return c;
-    const float r = (float)((c >> 16) & 0xff), g = (float)((c >> 8) & 0xff), b = (float)(c & 0xff);
-    const float y = 0.299f * r + 0.587f * g + 0.114f * b;
-    const float i = 0.596f * r - 0.274f * g - 0.322f * b;
-    const float q = 0.211f * r - 0.523f * g + 0.312f * b;
-    const float a = (float)hue * 3.14159265f / 180.0f, s = (float)sat / 100.0f;
-    const float ca = cosf(a) * s, sa = sinf(a) * s;
-    const float i2 = i * ca - q * sa, q2 = i * sa + q * ca;
-    const float rgb[3] = { y + 0.956f * i2 + 0.621f * q2, y - 0.272f * i2 - 0.647f * q2,
-                           y - 1.106f * i2 + 1.703f * q2 };
-    uint32_t out = 0;
-    for (float v : rgb) {
-        const int n = (int)(v + 0.5f);
-        out = (out << 8) | (uint32_t)(n < 0 ? 0 : n > 255 ? 255 : n);
-    }
-    return out;
-}
-
 /* a Lynx colour (bits 0-3 green, 4-7 red, 8-11 blue) as RGB888 */
 static uint32_t lynx_rgb(const uint16_t c) {
     const uint32_t g = (c & 15u) * 17u, r = (c >> 4 & 15u) * 17u, b = (c >> 8 & 15u) * 17u;
     return r << 16 | g << 8 | b;
-}
-
-static uint32_t shown_color(const uint32_t c) {
-    if (palette_temp_active) return turn_color(c, palette_temp_hue, palette_temp_sat);
-    if (settings.palette) return turn_color(c, settings.custom_hue, settings.custom_sat);
-    return c;
 }
 
 /* RGB888 to the driver's colour: RGB888() is RGB565 on TFT */
@@ -431,14 +388,10 @@ static uint32_t video_color(const uint32_t c) {
     return RGB888((c >> 16) & 0xffu, (c >> 8) & 0xffu, c & 0xffu);
 }
 
-/* the colour settings changed: the render core sets every slot again */
+/* after the menu, the browser and a cartridge start: the render core sets
+   every slot again */
 static void palette_apply() {
     hw_pal_invalid = true;
-}
-
-static void palette_random_turn(uint16_t &hue, uint8_t &sat) {
-    hue = (uint16_t)(30 + get_rand_32() % 300);  // a visible turn
-    sat = (uint8_t)(70 + get_rand_32() % 71);    // 70..140 %
 }
 
 /* emulator core: the back buffer holds a complete frame */
@@ -462,7 +415,7 @@ static void __time_critical_func(frame_show)() {
     }
     const int8_t f = frame_front;
     critical_section_exit(&frame_lock);
-    // no new frame: the colours again only when their settings changed
+    // no new frame: the colours only after palette_apply()
     if (p < 0 && !hw_pal_invalid) return;
     if (hw_pal_invalid) {
         hw_pal_invalid = false;
@@ -471,7 +424,7 @@ static void __time_critical_func(frame_show)() {
     const frame_banks_t &fb = frame_banks[f];
     for (unsigned b = 0; b < fb.banks && b < CMikie::PEN_BANKS; ++b) {
         for (unsigned pen = 0; pen < 16; ++pen) {
-            const uint32_t c = shown_color(lynx_rgb(fb.colour[b][pen]));
+            const uint32_t c = lynx_rgb(fb.colour[b][pen]);
             uint32_t &slot = hw_pal[b * 16 + pen];
             if (slot != c) {
                 slot = c;
@@ -1211,8 +1164,7 @@ extern "C" void ch_application_menu_entry(void) {
 }
 
 /* ------------------------------------------------------------------------
- * The settings and the palettes linked to the games
- * (/.config/lynx/<game>.ini; never in the settings).
+ * The settings.
  * ---------------------------------------------------------------------- */
 const char *config_platform_name() {
 #if PICO_RP2350
@@ -1247,26 +1199,6 @@ static void config_file_path(char *path, size_t size, const char *name, bool mkd
     snprintf(path, size, CONFIG_DIR "/%s/%s/%s", config_platform_name(), config_video_name(), name);
 }
 
-static struct {
-    uint8_t palette, sat;
-    uint16_t hue;
-} palette_cfg;
-static bool palette_from_game = false; // the palette in use came from the game's .ini
-static bool game_ini_linked = false;
-
-static void palette_cfg_capture() {
-    palette_cfg.palette = settings.palette;
-    palette_cfg.hue = settings.custom_hue;
-    palette_cfg.sat = settings.custom_sat;
-}
-
-static void palette_cfg_restore() {
-    settings.palette = palette_cfg.palette;
-    settings.custom_hue = palette_cfg.hue;
-    settings.custom_sat = palette_cfg.sat;
-    palette_from_game = false;
-}
-
 static void settings_sanitize() {
     settings.version = 1;
     settings.swap_ab = settings.swap_ab ? 1 : 0;
@@ -1275,9 +1207,7 @@ static void settings_sanitize() {
     if (settings.demo_duration >= count_of(demo_seconds)) settings.demo_duration = 0;
     if (settings.demo_name > 1) settings.demo_name = 1;
     if (settings.demo_timer > 1) settings.demo_timer = 1;
-    if (settings.palette > 1) settings.palette = 0;
-    if (settings.custom_hue > 359) settings.custom_hue = 0;
-    if (settings.custom_sat < 50 || settings.custom_sat > 150) settings.custom_sat = 100;
+    memset(settings.reserved, 0, sizeof settings.reserved);
     if (settings.save_slot > 8) settings.save_slot = 0;
     if (settings.screen_scale > GRAPHICS_SCALE_STRETCH) settings.screen_scale = GRAPHICS_SCALE_3X;
     settings.backplane = settings.backplane ? 1 : 0;
@@ -1444,8 +1374,6 @@ void load_config() {
     backplane_custom_available = lxbp_custom_exists();
 #endif
     settings_sanitize();
-    palette_cfg_capture();
-    palette_from_game = false;
 }
 
 void save_config() {
@@ -1453,170 +1381,10 @@ void save_config() {
     if (sd_mount() != FR_OK) return;
     config_file_path(pathname, sizeof(pathname), "emulator.cfg", true);
     if (FR_OK == f_open(&file, pathname, FA_CREATE_ALWAYS | FA_WRITE)) {
-        // a game's linked palette is not the palette of the settings
-        if (!palette_from_game) palette_cfg_capture();
-        SETTINGS out = settings;
-        out.palette = palette_cfg.palette;
-        out.custom_hue = palette_cfg.hue;
-        out.custom_sat = palette_cfg.sat;
         UINT bytes_written;
-        f_write(&file, &out, sizeof(out), &bytes_written);
+        f_write(&file, &settings, sizeof(settings), &bytes_written);
         f_close(&file);
     }
-}
-
-static bool game_palette_ini_path(char* path, size_t size) {
-    if (!rom_size || !filename[0]) return false;
-    char basename[128];
-    snprintf(basename, sizeof(basename), "%.127s", filename);
-    char* dot = strrchr(basename, '.');
-    if (dot && dot != basename) *dot = '\0';
-    return snprintf(path, size, CONFIG_DIR "/%s.ini", basename) > 0;
-}
-
-static char ini_path[160]; // static: a small core0 stack
-
-static bool game_palette_ini_exists() {
-    char *path = ini_path;
-    return game_palette_ini_path(path, sizeof(ini_path)) && FR_OK == f_stat(path, &lynx_info);
-}
-
-static bool write_game_palette_ini() {
-    char *path = ini_path;
-    if (!game_palette_ini_path(path, sizeof(ini_path))) return false;
-    config_mkdirs();
-    char data[96];
-    const int len = snprintf(data, sizeof(data), "[palette]\r\npalette=%u\r\nhue=%u\r\nsat=%u\r\n",
-                             (unsigned)settings.palette, (unsigned)settings.custom_hue,
-                             (unsigned)settings.custom_sat);
-    if (len <= 0 || (size_t)len >= sizeof(data)) return false;
-    if (FR_OK != f_open(&file, path, FA_CREATE_ALWAYS | FA_WRITE)) return false;
-    UINT written = 0;
-    const FRESULT fr = f_write(&file, data, (UINT)len, &written);
-    const FRESULT close_fr = f_close(&file);
-    return fr == FR_OK && written == (UINT)len && close_fr == FR_OK;
-}
-
-static bool load_game_palette_ini() {
-    char *path = ini_path;
-    if (!game_palette_ini_path(path, sizeof(ini_path))) return false;
-    if (FR_OK != f_open(&file, path, FA_READ)) return false;
-    char data[96] = { 0 };
-    UINT bytes_read = 0;
-    const FRESULT fr = f_read(&file, data, sizeof(data) - 1, &bytes_read);
-    f_close(&file);
-    if (fr != FR_OK || bytes_read == 0) return false;
-    unsigned palette, hue, sat;
-    if (3 != sscanf(data, "[palette]\r\npalette=%u\r\nhue=%u\r\nsat=%u", &palette, &hue, &sat))
-        return false;
-    if (palette > 1 || hue > 359 || sat < 50 || sat > 150) return false;
-    settings.palette = (uint8_t)palette;
-    settings.custom_hue = (uint16_t)hue;
-    settings.custom_sat = (uint8_t)sat;
-    return true;
-}
-
-static void apply_game_palette_on_load() {
-    // Every game starts from the palette of the settings, not from the
-    // previous game's linked one.  A linked .ini then sets this game's only.
-    palette_cfg_restore();
-    palette_temp_active = false;
-    game_ini_linked = game_palette_ini_exists();
-    palette_from_game = load_game_palette_ini();
-    palette_apply();
-}
-
-static void link_game_palette() {
-    if (write_game_palette_ini()) {
-        game_ini_linked = true;
-        palette_from_game = true;
-    }
-}
-
-static bool game_ini_action() {
-    char *path = ini_path;
-    if (!game_palette_ini_path(path, sizeof(ini_path))) return false;
-    if (game_ini_linked) {
-        const FRESULT fr = f_unlink(path);
-        if (fr == FR_OK || fr == FR_NO_FILE) {
-            game_ini_linked = false;
-            if (palette_from_game) palette_cfg_restore(); // back to the palette of the settings
-        }
-    } else {
-        link_game_palette();
-    }
-    palette_apply();
-    return false;
-}
-
-/* "Unlink all sticky game palettes": the game .ini files are moved to
-   /.config/lynx/unlinked/ (kept on the card, can be moved back) */
-static unsigned unlink_all_game_palettes() {
-    static const char unlinked[] = CONFIG_DIR "/unlinked";
-    static DIR dir;
-    static char to[320];
-    unsigned moved = 0;
-    if (sd_mount() != FR_OK) return 0;
-    config_mkdirs();
-    f_mkdir(unlinked);
-    if (f_opendir(&dir, CONFIG_DIR) != FR_OK) return 0;
-    while (f_readdir(&dir, &lynx_info) == FR_OK && lynx_info.fname[0]) {
-        if (lynx_info.fattrib & AM_DIR) continue;
-        const size_t len = strlen(lynx_info.fname);
-        if (len < 5 || strcasecmp(lynx_info.fname + len - 4, ".ini") != 0) continue;
-        snprintf(pathname, sizeof(pathname), CONFIG_DIR "/%s", lynx_info.fname);
-        snprintf(to, sizeof(to), "%s/%s", unlinked, lynx_info.fname);
-        f_unlink(to); // an older copy of the same game
-        if (f_rename(pathname, to) == FR_OK) ++moved;
-    }
-    f_closedir(&dir);
-    if (game_ini_linked) {
-        game_ini_linked = false;
-        if (palette_from_game) palette_cfg_restore();
-    }
-    palette_apply();
-    return moved;
-}
-
-/* F6..F9 in the game */
-static void handle_palette_hotkeys() {
-    bool changed = false;
-    if (palette_random_requested) { // F6: shown only, the menu's palette kept
-        palette_random_requested = false;
-        palette_random_turn(palette_temp_hue, palette_temp_sat);
-        palette_temp_active = true;
-        changed = true;
-    }
-    if (palette_random_persist_requested) { // F7: a random CUSTOM, linked to the game
-        palette_random_persist_requested = false;
-        uint16_t hue;
-        uint8_t sat;
-        palette_random_turn(hue, sat); // SETTINGS is packed: no references to its fields
-        settings.palette = 1;
-        settings.custom_hue = hue;
-        settings.custom_sat = sat;
-        palette_temp_active = false;
-        link_game_palette();
-        changed = true;
-    }
-    if (palette_save_requested) { // F8: the palette on screen, linked to the game
-        palette_save_requested = false;
-        if (palette_temp_active) { // an F6 palette becomes the game's CUSTOM one
-            settings.palette = 1;
-            settings.custom_hue = palette_temp_hue;
-            settings.custom_sat = palette_temp_sat;
-            palette_temp_active = false;
-        }
-        link_game_palette();
-        changed = true;
-    }
-    if (palette_default_requested) { // F9: the console's colours, shown only
-        palette_default_requested = false;
-        settings.palette = 0;
-        palette_temp_active = false;
-        changed = true;
-    }
-    if (changed) palette_apply();
 }
 
 /* ------------------------------------------------------------------------
@@ -1680,7 +1448,7 @@ static void quick_save_load(input_bits_t &pad) {
 }
 
 /* ------------------------------------------------------------------------
- * Clocks (CPU, VREG, flash), as in the other murmHandheld emulators:
+ * Overclocking (CPU, VREG, flash), as in the other murmHandheld emulators:
  * /.config/lynx/<platform>/<video>/clocks.cfg
  * ---------------------------------------------------------------------- */
 #if PICO_RP2350
@@ -1812,7 +1580,7 @@ static void __noinline clocks_menu() {
     bool applied = false;
     unsigned cursor = 0;
     uint8_t previous = menu_buttons();
-    draw_window("Clocks", 0, 0, TEXTMODE_COLS, TEXTMODE_ROWS);
+    draw_window("Overclocking", 0, 0, TEXTMODE_COLS, TEXTMODE_ROWS);
     for (;;) {
         const uint8_t held = menu_buttons();
         const uint8_t pressed = held & ~previous;
@@ -1852,21 +1620,23 @@ static void __noinline clocks_menu() {
         char line[40];
         snprintf(line, sizeof line, "CPU clock: %3u MHz", (unsigned)cpu_freqs[cpu_idx]);
         draw_text(line, 2, 2, colour(ITEM_CPU), bg(ITEM_CPU));
+        snprintf(line, sizeof line, "  Now: %3u MHz", (unsigned)clocks_now.cpu);
+        draw_text(line, 2, 3, 6, 0);
 #if PICO_RP2350
         snprintf(line, sizeof line, "Voltage:   %-6s", volt_labels[volt_idx]);
-        draw_text(line, 2, 3, colour(ITEM_VOLT), bg(ITEM_VOLT));
+        draw_text(line, 2, 5, colour(ITEM_VOLT), bg(ITEM_VOLT));
 #endif
         snprintf(line, sizeof line, "  VREG: %4lu mV     ", (unsigned long)clocks_voltage_mv());
-        draw_text(line, 2, 4, 6, 0);
+        draw_text(line, 2, 6, 6, 0);
 #if PICO_RP2350
         snprintf(line, sizeof line, "Flash max: %3u MHz", (unsigned)flash_opts[flash_idx]);
 #else
         snprintf(line, sizeof line, "Flash div: %3u    ", (unsigned)flash_opts[flash_idx]);
 #endif
-        draw_text(line, 2, 6, colour(ITEM_FLASH), bg(ITEM_FLASH));
+        draw_text(line, 2, 8, colour(ITEM_FLASH), bg(ITEM_FLASH));
         snprintf(line, sizeof line, "  Flash: %3lu MHz     ",
                  (unsigned long)((clocks_flash_hz() + MHZ / 2) / MHZ));
-        draw_text(line, 2, 7, 6, 0);
+        draw_text(line, 2, 9, 6, 0);
         draw_text("Left/Right: change A/Start: apply", 2, 12, 7, 0);
         draw_text("B/Esc: back and save applied clocks", 2, 13, 7, 0);
         draw_text("No picture: Ctrl+Home to reset", 2, 18, 7, 0);
@@ -1886,8 +1656,6 @@ enum menu_type_e {
     PLAY_RECORD,
     START_DEMO,
     CLOCKS,
-    GAME_INI,
-    UNLINK_ALL,
     HARD_RESET,
 };
 
@@ -1945,10 +1713,7 @@ static const MenuItem menu_items[] = {
     { "Flash line: %s", ARRAY, &settings.flash_line, nullptr, 1, { "NO ", "YES" } },
     { "Flash frame: %s", ARRAY, &settings.flash_frame, nullptr, 1, { "NO ", "YES" } },
 #endif
-    { "Palette: %s", ARRAY, &settings.palette, nullptr, 1, { "Original", "CUSTOM  " } },
-    { "", GAME_INI, nullptr, &game_ini_action, 0, {} },
-    { "Clocks", CLOCKS, nullptr, nullptr, 0, {} },
-    { "Unlink all sticky game palettes", UNLINK_ALL, nullptr, nullptr, 0, {} },
+    { "Overclocking: %u MHz", CLOCKS, nullptr, nullptr, 0, {} }, // the clock now
     { "Hard Reset", HARD_RESET, nullptr, nullptr, 0, {} },
 };
 #define MENU_ITEMS_NUMBER (sizeof(menu_items) / sizeof (MenuItem))
@@ -1961,7 +1726,7 @@ static bool menu_relaunch_rom = false;  // Start/Play recording: the cartridge s
 static bool menu_item_available(const MenuItem &item, const bool running) {
     if (item.type == NONE) return false;
     if (item.type == RETURN) return running;
-    if (item.callback == &save || item.callback == &load || item.type == GAME_INI)
+    if (item.callback == &save || item.callback == &load)
         return running && rom_size;
 #if BACKPLANE
     // the picture is around 2x and 3x only; CUSTOM needs an installed file
@@ -2010,8 +1775,6 @@ void __noinline menu(bool running = true) {
     /* a launcher started this firmware (/.firmware): Hard Reset returns there */
     const bool return_to_launcher = f_stat("/.firmware", &lynx_info) == FR_OK &&
                                     !(lynx_info.fattrib & AM_DIR);
-    const uint8_t palette_before[3] = { settings.palette, (uint8_t)(settings.custom_hue >> 1),
-                                        settings.custom_sat };
     unsigned current_item = 0;
     while (!menu_item_available(menu_items[current_item], running))
         current_item = (current_item + 1) % MENU_ITEMS_NUMBER;
@@ -2118,17 +1881,6 @@ void __noinline menu(bool running = true) {
                             previous = menu_buttons();
                         }
                         break;
-                    case UNLINK_ALL:
-                        if (activate) {
-                            char line[TEXT_BUFFER_COLS];
-                            snprintf(line, sizeof(line), "Unlinked: %u (to " CONFIG_DIR "/unlinked)",
-                                     unlink_all_game_palettes());
-                            while (menu_buttons() & MENU_BTN_START) sleep_ms(10);
-                            menu_message(line);
-                            menu_draw_frame();
-                            previous = menu_buttons();
-                        }
-                        break;
                     case HARD_RESET:
                         if (activate) {
                             // START held during the launcher's boot selects its USB mode
@@ -2148,8 +1900,7 @@ void __noinline menu(bool running = true) {
                         break;
                 }
                 if (nullptr != item->callback && activate) {
-                    if (item->type == GAME_INI) item->callback();
-                    else exit = item->callback();
+                    exit = item->callback();
                 }
             }
             static char result[TEXT_BUFFER_COLS + 1];
@@ -2160,9 +1911,8 @@ void __noinline menu(bool running = true) {
                 case ARRAY:
                     snprintf(result, TEXTMODE_COLS, item->text, item->value_list[*(uint8_t *) item->value]);
                     break;
-                case GAME_INI:
-                    snprintf(result, TEXTMODE_COLS, "%s", game_ini_linked ? "Unlink game palette  "
-                                                                          : "Link palette to game ");
+                case CLOCKS:
+                    snprintf(result, TEXTMODE_COLS, item->text, (unsigned)clocks_now.cpu);
                     break;
                 case HARD_RESET:
                     snprintf(result, TEXTMODE_COLS, "%s", return_to_launcher ? "Return to launcher" : item->text);
@@ -2174,13 +1924,6 @@ void __noinline menu(bool running = true) {
         }
         if ((pressed & MENU_BTN_BACK) || ((pressed & MENU_BTN_SELECT) && !(held & MENU_BTN_START)))
             exit = true;
-    }
-    const uint8_t palette_after[3] = { settings.palette, (uint8_t)(settings.custom_hue >> 1),
-                                       settings.custom_sat };
-    if (memcmp(palette_before, palette_after, sizeof(palette_after)) != 0) {
-        palette_temp_active = false;
-        // a game's linked palette changed in the menu stays the game's one
-        if (palette_from_game && game_ini_linked) write_game_palette_ini();
     }
     save_config();
     palette_apply();
@@ -2340,7 +2083,7 @@ static bool __noinline start_game() {
     gPrimaryFrameBuffer = (UBYTE *)frames[frame_back];
     lynx = new CSystem((UBYTE *)rom, rom_size, MIKIE_PIXEL_FORMAT_16BPP_565, HANDY_AUDIO_SAMPLE_FREQ);
     eeprom_load();
-    apply_game_palette_on_load();
+    palette_apply();
     // R/P, Start/Play recording: the movie starts with the cartridge's reset
     if (replay_start_mode == REPLAY_START_RECORD) replay_start_recording();
     else if (replay_start_mode == REPLAY_START_PLAYBACK) replay_start_playback();
@@ -2366,9 +2109,12 @@ static void run_frame() {
     frame_complete();
     gPrimaryFrameBuffer = (UBYTE *)frames[frame_back];
 
-    static int16_t dma_buffer[AUDIO_BUFFER_LENGTH];
-    memcpy(dma_buffer, audio_buffer, sizeof dma_buffer);
-    i2s_dma_write(&i2s_config, dma_buffer);
+    // The samples of this frame, each once and in order.  Waiting for the end
+    // of the previous frame's sound paces the emulation: a frame lasts as long
+    // as on the console, at any frame rate the game has set (60, 75 Hz).
+    const uint16_t samples = (uint16_t)(gAudioBufferPointer / 2);
+    gAudioBufferPointer = 0;
+    i2s_dma_write(&i2s_config, audio_buffer, samples);
 }
 
 #if PICO_RP2350
@@ -2448,7 +2194,7 @@ int main() {
 
     i2s_config = i2s_get_default_config();
     i2s_config.sample_freq = AUDIO_SAMPLE_RATE;
-    i2s_config.dma_trans_count = AUDIO_SAMPLE_RATE / 60;
+    i2s_config.dma_trans_count = HANDY_AUDIO_FRAME_SAMPLES; // the longest frame
     i2s_volume(&i2s_config, 0);
     i2s_init(&i2s_config);
 
@@ -2489,7 +2235,6 @@ int main() {
         bool direct_start = false; // the next cartridge starts without the browser
         unsigned eeprom_frames = 0;
         while (!reboot) {
-            handle_palette_hotkeys();
             if (filebrowser_toggle_requested) { // F10: the browser over the game
                 filebrowser_toggle_requested = false;
                 const uint32_t generation = game_load_generation;

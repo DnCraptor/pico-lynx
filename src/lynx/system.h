@@ -73,8 +73,10 @@ typedef uint32_t ULONG2;
 #define HANDY_AUDIO_SAMPLE_FREQ                 22050
 #define HANDY_AUDIO_SAMPLE_PERIOD               ((HANDY_SYSTEM_FREQ/HANDY_AUDIO_SAMPLE_FREQ))
 
-// for a bit over one frame of 16bit stereo
-#define HANDY_AUDIO_BUFFER_LENGTH               ((HANDY_AUDIO_SAMPLE_FREQ/60+25)*2)
+// pico-lynx: the samples of one frame, 16bit stereo.  A game sets its own frame
+// rate: 75 Hz - 294 samples, 60 Hz - 368, 50 Hz - 441
+#define HANDY_AUDIO_FRAME_SAMPLES               512
+#define HANDY_AUDIO_BUFFER_LENGTH               (HANDY_AUDIO_FRAME_SAMPLES*2)
 
 #ifdef SDL_PATCH
 //#define HANDY_AUDIO_BUFFER_SIZE               4096    // Needed for SDL 8bit MONO

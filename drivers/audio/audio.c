@@ -247,9 +247,12 @@ void i2s_write(const i2s_config_t *i2s_config,const int16_t *samples,const size_
 /**
  * Write samples to DMA buffer and initiate DMA transfer (non blocking)
  * i2s_config: I2S context obtained by i2s_get_default_config()
- *     sample: pointer to an array of dma_trans_count x 32 bits samples
+ *     sample: pointer to an array of count x 32 bits samples
+ *      count: 1 .. dma_trans_count (the size of the DMA buffer)
  */
-void i2s_dma_write(i2s_config_t *i2s_config,const int16_t *samples) {
+void i2s_dma_write(i2s_config_t *i2s_config,const int16_t *samples,uint16_t count) {
+    if(count>i2s_config->dma_trans_count) count=i2s_config->dma_trans_count;
+    if(!count) return;
     /* Wait the completion of the previous DMA transfer */
     dma_channel_wait_for_finish_blocking(i2s_config->dma_channel);
 #if defined(AUDIO_PWM_PIN) && defined(PICO_PC)
@@ -258,7 +261,7 @@ void i2s_dma_write(i2s_config_t *i2s_config,const int16_t *samples) {
     /* Copy samples into the DMA buffer */
 
 #ifdef AUDIO_PWM_PIN
-    for(uint16_t i=0;i<i2s_config->dma_trans_count*2;i++) {
+    for(uint16_t i=0;i<count*2;i++) {
            
             i2s_config->dma_buf[i] = (65536/2+(samples[i]))>>(4+i2s_config->volume);
 
@@ -266,9 +269,9 @@ void i2s_dma_write(i2s_config_t *i2s_config,const int16_t *samples) {
 #else
 
     if(i2s_config->volume==0) {
-        memcpy(i2s_config->dma_buf,samples,i2s_config->dma_trans_count*sizeof(int32_t));
+        memcpy(i2s_config->dma_buf,samples,count*sizeof(int32_t));
     } else {
-        for(uint16_t i=0;i<i2s_config->dma_trans_count*2;i++) {
+        for(uint16_t i=0;i<count*2;i++) {
             i2s_config->dma_buf[i] = samples[i]>>i2s_config->volume;
         }
     }
@@ -279,7 +282,7 @@ void i2s_dma_write(i2s_config_t *i2s_config,const int16_t *samples) {
      * long ago, on an underrun). Stop it and let it repeat the last frame of
      * the new buffer after it. The 4-word TX FIFO covers the gap. */
     dma_channel_abort(i2s_hold_dma);
-    i2s_hold_word = ((const uint32_t *)i2s_config->dma_buf)[i2s_config->dma_trans_count - 1];
+    i2s_hold_word = ((const uint32_t *)i2s_config->dma_buf)[count - 1];
     dma_channel_set_read_addr(i2s_hold_dma, &i2s_hold_word, false);
     dma_channel_set_trans_count(i2s_hold_dma, 0x0FFFFFFFu, false);
 #endif
@@ -287,11 +290,11 @@ void i2s_dma_write(i2s_config_t *i2s_config,const int16_t *samples) {
     /* Initiate the DMA transfer */
     dma_channel_transfer_from_buffer_now(i2s_config->dma_channel,
                                          i2s_config->dma_buf,
-                                         i2s_config->dma_trans_count);
+                                         count);
 #if defined(AUDIO_PWM_PIN) && defined(PICO_PC)
     dma_channel_transfer_from_buffer_now(pcpc_dma_right,
                                          i2s_config->dma_buf,
-                                         i2s_config->dma_trans_count);
+                                         count);
 #endif
 }
 

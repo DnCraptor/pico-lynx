@@ -21,7 +21,9 @@ Each of them has the 2x and the 3x variant (the game window in the middle:
 picture is scaled 1.5 times more around the window centre (cell 192, 120 of
 the TV-SOFT part) - what was under the 2x window lies under the 3x one.
 --scale-x3/-y3, --shift-x3/-y3 only override the computed values (it is
-printed what was computed and what is applied).  The shift is counted in the
+printed what was computed and what is applied).  --picture3 gives the 3x
+variant a picture of its own, placed by --scale-x/-y and --shift-x/-y as the
+2x one is.  The shift is counted in the
 scaled picture (after the scale), so it means the same cells for TV-SOFT and
 HDMI/VGA.
 
@@ -493,6 +495,7 @@ def main():
     ap.add_argument('--scale-y', type=float, default=1.0, help='cells per picture pixel down (default 1)')
     ap.add_argument('--shift-x', type=float, default=0.0, help='TV-SOFT left edge in the scaled picture (default 0)')
     ap.add_argument('--shift-y', type=float, default=0.0, help='top edge in the scaled picture (default 0)')
+    ap.add_argument('--picture3', help='3x: its own picture, with the scale and the shift of the 2x one')
     ap.add_argument('--scale-x3', type=float, help='3x: override the computed scale across (1.5 x --scale-x)')
     ap.add_argument('--scale-y3', type=float, help='3x: override the computed scale down (1.5 x --scale-y)')
     ap.add_argument('--shift-x3', type=float, help='3x: override the computed shift across')
@@ -505,9 +508,13 @@ def main():
     fill = tuple(int(a.fill[i:i + 2], 16) for i in (0, 2, 4))
     picture = load_picture(a.picture)
     print('%s: %dx%d' % (a.picture, picture[0], picture[1]))
+    pictures = {2: picture, 3: picture}
+    if a.picture3:
+        pictures[3] = load_picture(a.picture3)
+        print('%s: %dx%d (3x)' % (a.picture3, pictures[3][0], pictures[3][1]))
     # 3x from 2x: 1.5 times the scale, the picture point under the window
     # centre (TV-SOFT cell 192, 120) stays there
-    k3 = 240 / 160
+    k3 = 1.0 if a.picture3 else 240 / 160
     cx, cy = 384 / 2, ROWS / 2
     computed = {
         'scale-x3': a.scale_x * k3,
@@ -534,7 +541,7 @@ def main():
         crops = []
         for scale in (2, 3):
             sx, sy, dx, dy = geometry[scale]
-            crops.append((width, scale, cut(picture, fill, width, sx, sy, dx + extra, dy)))
+            crops.append((width, scale, cut(pictures[scale], fill, width, sx, sy, dx + extra, dy)))
         pal = palette_for(crops)
         body += b''.join(bytes(p) for p in pal)
         for width_, scale, cells in crops:
