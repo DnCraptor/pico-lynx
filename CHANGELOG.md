@@ -1,3 +1,8 @@
+# v2.2.9
+
+- HDMI, 3x: the monitor lost the picture. The pixels shared by two colours had more ones than zeros or fewer on the wire; now every one of them is balanced, as in the other modes
+- HDMI: the DMA of the picture goes before the cores on the bus; a line at 3x takes less time
+
 # v2.2.8
 
 - HDMI, 3x: every pixel of the Lynx is 3 screen pixels wide; before, they were 4 and 2 in turn and the small letters looked ragged
