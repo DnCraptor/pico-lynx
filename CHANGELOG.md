@@ -1,3 +1,7 @@
+# v2.2.8
+
+- HDMI, 3x: every pixel of the Lynx is 3 screen pixels wide; before, they were 4 and 2 in turn and the small letters looked ragged
+
 # v2.2.7
 
 - The backplane around the vertical games too: a Lynx held upright, to the side the game is held (RP2350, 2x and 3x)

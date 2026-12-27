@@ -495,6 +495,25 @@ static void frame_complete() {
     critical_section_exit(&frame_lock);
 }
 
+#if HDMI
+/* 3x on HDMI needs palette slots of its own (graphics_set_pens): the driver
+   has those of the colour banks that no frame of the last second used */
+static void __time_critical_func(pens_show)(const uint8_t banks) {
+    static uint8_t in_use = 1, most = 1, frames = 0;
+    if (banks > most) most = banks;
+    if (banks > in_use) {
+        in_use = banks;
+        frames = 0;
+    } else if (++frames >= 60) {
+        for (unsigned i = most * 16u; i < in_use * 16u; ++i) hw_pal[i] = 0xffffffffu; // set again when needed
+        in_use = most;
+        most = 1;
+        frames = 0;
+    }
+    graphics_set_pens((uint8_t)(in_use * 16));
+}
+#endif
+
 /* render core, in the vertical blank: show the pending frame with its colours
    (a colour slot is written only when it changes) */
 static void __time_critical_func(frame_show)() {
@@ -513,6 +532,9 @@ static void __time_critical_func(frame_show)() {
         memset(hw_pal, 0xff, sizeof hw_pal); // no colour has all bits set
     }
     const frame_banks_t &fb = frame_banks[f];
+#if HDMI
+    pens_show(fb.banks);
+#endif
     for (unsigned b = 0; b < fb.banks && b < CMikie::PEN_BANKS; ++b) {
         for (unsigned pen = 0; pen < 16; ++pen) {
             const uint32_t c = lynx_rgb(fb.colour[b][pen]);

@@ -89,10 +89,41 @@ static uint32_t irq_inx = 0;
  * random TMDS symbols, among them the control (sync) ones - the monitor lost
  * the picture (palette hotkeys, a new game).  graphics_set_palette() only
  * prepares the words; the scanline IRQ copies them in the vertical blank,
- * where the lines on the wire use the sync colours 240..243 only. */
-static uint64_t pal_tmds[256][2];
-static volatile uint8_t pal_dirty[256];
+ * where the lines on the wire use the sync colours 240..243 only.
+ * The slots 96..191 have no entry here: nobody sets their colours, they are
+ * split slots (below) all the time. */
+#define PEN_SLOTS 96  // the pens of the game: 6 palettes of 16
+#define POOL_END 192  // from here on: backplane, text, sync, background
+#define PAL_ENTRIES (PEN_SLOTS + 256 - POOL_END)
+static uint64_t pal_tmds[PAL_ENTRIES][2];
+static volatile uint8_t pal_dirty[PAL_ENTRIES];
 static volatile bool pal_dirty_any = false;
+
+/* 3x: a Lynx pixel is 3 screen pixels and a sample 2 of them, so two Lynx
+ * pixels a b are three samples: a, half a and half b, b.  The two words of a
+ * colour are its left and its right screen pixel, so the middle sample is a
+ * palette slot with the left word of a and the right word of b: a split slot.
+ * Its words are copies of words the two colours have on the wire anyway.
+ *
+ * The slots for it are those no pen of the frame uses: 96..191 and the
+ * palettes the game does not need (graphics_set_pens()), 176 for a frame with
+ * one palette.  The scanline IRQ asks for the pairs it meets and gets their
+ * slots in the next vertical blank; a slot not seen since the last search is
+ * given away.  A pair without a slot is drawn a, a, b (4 and 2 pixels). */
+#define SPLIT_MIN 16          // the first palette always belongs to the pens
+#define SPLIT_WANTED 1        // in split_slot: asked for, no slot yet
+#define SPLIT_QUEUE 32
+#define SPLIT_STEPS 24        // slots looked at on one blank line
+static uint8_t split_slot[PEN_SLOTS * 16];           // [a << 4 | (b & 15)]; 0 - none
+static uint16_t split_key[POOL_END - SPLIT_MIN];     // of a slot: its a << 4 | (b & 15); 0 - free
+static uint8_t split_used[POOL_END - SPLIT_MIN];     // seen by the scanline IRQ
+static uint16_t split_queue[SPLIT_QUEUE];
+static uint8_t split_queued = 0;
+static uint8_t split_first = SPLIT_MIN;              // the first slot of the pool now
+static volatile uint8_t pens_in_use = SPLIT_MIN;     // graphics_set_pens()
+static uint8_t split_hand = SPLIT_MIN;               // where the search for a slot goes on
+static uint8_t split_search = 0;                     // slots left to look at in this blank
+static uint8_t split_refresh = 0;                    // slots to be copied again (a pen changed)
 //программа конвертации адреса
 
 uint16_t pio_program_instructions_conv_HDMI[] = {
@@ -188,6 +219,16 @@ static uint tmds_encoder(const uint8_t d8) {
     return d_out;
 }
 
+/* The two words of a colour are each other's inverse (the data bits), so the
+ * line is balanced after every sample.  The first word has the more ones, the
+ * second the more zeros on every lane: the halves of two colours in a split
+ * slot nearly cancel each other too. */
+static uint tmds_ones(const uint symbol) {
+    int ones = 0;
+    for (int i = 0; i < 8; i++) ones += (symbol >> i) & 1;
+    return ones < 4 ? symbol ^ 0xff : symbol;
+}
+
 static void pio_set_x(PIO pio, const int sm, uint32_t v) {
     uint instr_shift = pio_encode_in(pio_x, 4);
     uint instr_mov = pio_encode_mov(pio_x, pio_isr);
@@ -229,29 +270,77 @@ static void line_rows_update(void) {
     line_row_scale = (int)graphics_scale;
 }
 
-static const uint8_t* volatile hmix_table = NULL; // graphics_set_hmix()
-static const uint8_t* hmix_base = NULL;
-
-void graphics_set_hmix(const uint8_t* mix12, const uint8_t* base) {
-    hmix_table = NULL;
-    if (!mix12 || !base) return;
-    hmix_base = base;
-    __dmb(); // the IRQ uses base only after it sees the table
-    hmix_table = mix12;
-}
-
-static void __not_in_flash_func(pal_flush)(void) {
-    if (!pal_dirty_any) return;
+/* false: nothing to copy */
+static bool __not_in_flash_func(pal_flush)(void) {
+    if (!pal_dirty_any) return false;
     pal_dirty_any = false;
     __dmb();
     uint64_t* const conv_color64 = (uint64_t *)conv_color;
-    for (int i = 0; i < 256; i++) {
-        if (!pal_dirty[i]) continue;
-        pal_dirty[i] = 0;
+    for (int n = 0; n < PAL_ENTRIES; n++) {
+        if (!pal_dirty[n]) continue;
+        pal_dirty[n] = 0;
         __dmb(); // a new write after this sets the flag again: copied next time
-        conv_color64[i * 2] = pal_tmds[i][0];
-        conv_color64[i * 2 + 1] = pal_tmds[i][1];
+        const int i = n < PEN_SLOTS ? n : n + POOL_END - PEN_SLOTS;
+        conv_color64[i * 2] = pal_tmds[n][0];
+        conv_color64[i * 2 + 1] = pal_tmds[n][1];
+        if (n < PEN_SLOTS) split_refresh = POOL_END - SPLIT_MIN;
     }
+    return true;
+}
+
+void graphics_set_pens(const uint8_t count) {
+    pens_in_use = count < SPLIT_MIN ? SPLIT_MIN : count > PEN_SLOTS ? PEN_SLOTS : count;
+}
+
+static inline __attribute__((always_inline)) void split_copy(const unsigned slot, const unsigned key) {
+    uint64_t* const conv_color64 = (uint64_t *)conv_color;
+    const unsigned a = key >> 4, b = (a & 0xf0) | (key & 15);
+    conv_color64[slot * 2] = conv_color64[a * 2];
+    conv_color64[slot * 2 + 1] = conv_color64[b * 2 + 1];
+}
+
+/* The frame needs more pens or fewer: before pal_flush() writes their colours */
+static void __not_in_flash_func(split_pens)(void) {
+    const unsigned first = pens_in_use;
+    if (first == split_first) return;
+    for (unsigned s = split_first; s < first; s++) { // pens again
+        const unsigned key = split_key[s - SPLIT_MIN];
+        split_key[s - SPLIT_MIN] = 0;
+        if (key) split_slot[key] = 0;
+    }
+    split_first = (uint8_t)first;
+    if (split_search > POOL_END - first) split_search = (uint8_t)(POOL_END - first);
+}
+
+/* A line of the vertical blank: a part of the work, all of it is done in less
+ * than half of the 40 lines. */
+static void __not_in_flash_func(split_update)(const bool last_line) {
+    const unsigned first = split_first;
+    if (split_refresh) {
+        for (int n = SPLIT_STEPS; n-- && split_refresh;) {
+            const unsigned s = POOL_END - split_refresh--;
+            const unsigned key = split_key[s - SPLIT_MIN];
+            if (key) split_copy(s, key);
+        }
+        return;
+    }
+    for (int n = SPLIT_STEPS; n-- && split_queued && split_search; split_search--) {
+        unsigned s = split_hand;
+        if (s < first || s >= POOL_END) s = first;
+        split_hand = (uint8_t)(s + 1);
+        if (split_used[s - SPLIT_MIN]) { // it is on the screen: until the next search
+            split_used[s - SPLIT_MIN] = 0;
+            continue;
+        }
+        const unsigned old = split_key[s - SPLIT_MIN];
+        if (old) split_slot[old] = 0;
+        const unsigned key = split_queue[--split_queued];
+        split_key[s - SPLIT_MIN] = (uint16_t)key;
+        split_copy(s, key);
+        split_slot[key] = (uint8_t)s;
+    }
+    if (last_line) // no slots for these: they ask again
+        while (split_queued) split_slot[split_queue[--split_queued]] = 0;
 }
 
 /* in RAM, not in SCRATCH_Y: SCRATCH_Y is the stack of core 0, and code there
@@ -271,10 +360,16 @@ static void __not_in_flash_func(dma_handler_HDMI)() {
     dma_channel_set_read_addr(dma_chan_ctrl, &DMA_BUF_ADDR[inx_buf_dma], false);
 
     line = line >= 524 ? 0 : line + 1;
-    if (line == 480) graphics_frame_count++; // the vertical blank begins
+    if (line == 480) { // the vertical blank begins
+        graphics_frame_count++;
+        split_search = (uint8_t)(POOL_END - split_first);
+    }
     /* the line on the wire now was filled two or three IRQs ago: from 485 on
      * it is a blanking line (sync colours only) */
-    if (line >= 485) pal_flush();
+    if (line >= 485) {
+        split_pens();
+        if (!pal_flush()) split_update(line == 524);
+    }
 
     /* t: the active screen line (0..479) the buffer filled now is shown on,
      * the same for every mode: 2x and the text mode fill on the odd lines,
@@ -331,7 +426,7 @@ static void __not_in_flash_func(dma_handler_HDMI)() {
             } else {
                 const uint8_t* src = &graphics_buffer[scaled_row * graphics_buffer_width];
                 const int w = graphics_buffer_width;
-                // 3x: 1.5 output samples per pixel (each sample is 2 physical pixels), 2x: 1
+                // 3x: 1.5 samples per pixel (a sample is 2 screen pixels), 2x: 1
                 const int out_w = graphics_scale == GRAPHICS_SCALE_3X ? w * 3 / 2
                                 : graphics_scale == GRAPHICS_SCALE_2X ? w : SCREEN_WIDTH;
                 const int left = (SCREEN_WIDTH - out_w) / 2;
@@ -349,16 +444,21 @@ static void __not_in_flash_func(dma_handler_HDMI)() {
                     }
                 }
                 else if (graphics_scale == GRAPHICS_SCALE_3X) {
-                    const uint8_t* const mix = hmix_table;
-                    const uint8_t* const base = hmix_base;
                     for (int x = 0; x + 1 < w; x += 2) {
                         const uint8_t sa = src[x], sb = src[x + 1];
                         const uint8_t a = ((sa & 0xf0) == 0xf0) ? 255 : sa;
                         const uint8_t b = ((sb & 0xf0) == 0xf0) ? 255 : sb;
                         uint8_t m = a; // the sample shared by the two pixels
-                        if (mix && sa != sb) {
-                            const uint8_t ba = base[sa], bb = base[sb];
-                            if ((ba | bb) < 12) m = mix[ba * 12 + bb];
+                        if (sa != sb && sa < PEN_SLOTS && !((sa ^ sb) & 0xf0)) {
+                            const unsigned key = (unsigned)sa << 4 | (sb & 15);
+                            const uint8_t s = split_slot[key];
+                            if (s > SPLIT_WANTED) {
+                                m = s;
+                                split_used[s - SPLIT_MIN] = 1;
+                            } else if (!s && split_queued < SPLIT_QUEUE) {
+                                split_slot[key] = SPLIT_WANTED;
+                                split_queue[split_queued++] = (uint16_t)key;
+                            }
                         }
                         *out++ = a;
                         *out++ = m;
@@ -785,15 +885,18 @@ void graphics_set_palette(uint8_t i, uint32_t color888) {
 
 
     if ((i >= BASE_HDMI_CTRL_INX) && (i != 255)) return; //не записываем "служебные" цвета
+    if (i >= PEN_SLOTS && i < POOL_END) return; // split slots only
+    const int n = i < PEN_SLOTS ? i : i - POOL_END + PEN_SLOTS;
 
     const uint8_t R = (color888 >> 16) & 0xff;
     const uint8_t G = (color888 >> 8) & 0xff;
     const uint8_t B = (color888 >> 0) & 0xff;
-    const uint64_t tmds = get_ser_diff_data(tmds_encoder(R), tmds_encoder(G), tmds_encoder(B));
-    pal_tmds[i][0] = tmds;
-    pal_tmds[i][1] = tmds ^ 0x0003ffffffffffffl;
+    const uint64_t tmds = get_ser_diff_data(tmds_ones(tmds_encoder(R)), tmds_ones(tmds_encoder(G)),
+                                            tmds_ones(tmds_encoder(B)));
+    pal_tmds[n][0] = tmds;
+    pal_tmds[n][1] = tmds ^ 0x0003ffffffffffffl;
     __dmb(); // the words before the flag: pal_flush() copies them in the blank
-    pal_dirty[i] = 1;
+    pal_dirty[n] = 1;
     pal_dirty_any = true;
 };
 

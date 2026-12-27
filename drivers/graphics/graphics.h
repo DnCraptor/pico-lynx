@@ -81,7 +81,7 @@ void graphics_set_offset(int x, int y);
 // whole height (no Full).  TV and TFT: 1.5x, 153x240.
 enum graphics_scale_t {
     GRAPHICS_SCALE_2X,      // 2x2 physical pixels per buffer pixel (320x204)
-    GRAPHICS_SCALE_3X,      // 3x3 (HDMI: 3 lines, 4/2 pixels in turn - 2-pixel steps; 480x306)
+    GRAPHICS_SCALE_3X,      // 3x3 (480x306)
     GRAPHICS_SCALE_STRETCH, // "Full": 4x4, the whole width (640x408), the aspect kept
 };
 void graphics_set_scale(enum graphics_scale_t scale);
@@ -93,12 +93,13 @@ void graphics_set_scale(enum graphics_scale_t scale);
 #define GRAPHICS_GRAY_VERTICAL   1u
 #define GRAPHICS_GRAY_HORIZONTAL 2u
 void graphics_set_gray_lines(uint8_t lines, uint8_t level);
-/* HDMI 3x: a Lynx pixel is 1.5 samples (a, a, b); with the table the
- * shared sample is the mix of the two (a, mix, b), so every pixel looks the
- * same width.  mix12: 12 x 12 slots (row a, column b) of the mixes of the 12
- * base slots, base: the base slot (0..11, 0xFF - none) of every slot.
- * mix12 = NULL - off.  The other drivers ignore it. */
-void graphics_set_hmix(const uint8_t* mix12, const uint8_t* base);
+#if HDMI
+/* The pens of the frames are the slots 0..count-1 (whole palettes of 16).  At
+ * 3x a Lynx pixel is 1.5 samples: the sample shared by two pixels is half of
+ * each, and the slots from count to 191 are used for these pairs of colours.
+ * Call it before the palette of a frame that needs more of them. */
+void graphics_set_pens(uint8_t count);
+#endif
 
 /* HDMI / VGA / TV-SOFT: the picture of the Lynx around the game (2x and 3x;
  * Full has none).  backplane_cells: 320x240 cells of 2x2 pixels of the
