@@ -23,7 +23,8 @@ the TV-SOFT part) - what was under the 2x window lies under the 3x one.
 --scale-x3/-y3, --shift-x3/-y3 only override the computed values (it is
 printed what was computed and what is applied).  --picture3 gives the 3x
 variant a picture of its own, placed by --scale-x/-y and --shift-x/-y as the
-2x one is.  The shift is counted in the
+2x one is.  --vertical: the windows of the vertical games, 102x160 and 153x240
+cells (the one built into the firmware, not for an installed file).  The shift is counted in the
 scaled picture (after the scale), so it means the same cells for TV-SOFT and
 HDMI/VGA.
 
@@ -55,6 +56,8 @@ PARTS = ((320, 32), (384, 0))  # (cells across, extra shift-x): HDMI/VGA, TV-SOF
 # the game window (x, y, w, h) in a part W cells wide
 # Lynx 160x102 at 2x and 3x, the 3x top on a whole cell row (as the drivers)
 GAME = {2: lambda w: ((w - 160) // 2, 69, 160, 102), 3: lambda w: ((w - 240) // 2, 43, 240, 153)}
+# a vertical game (102x160): 3x is the whole height
+GAME_VERTICAL = {2: lambda w: ((w - 102) // 2, 40, 102, 160), 3: lambda w: ((w - 153) // 2, 0, 153, 240)}
 
 
 # ---------------------------------------------------------------- decoders
@@ -500,10 +503,13 @@ def main():
     ap.add_argument('--scale-y3', type=float, help='3x: override the computed scale down (1.5 x --scale-y)')
     ap.add_argument('--shift-x3', type=float, help='3x: override the computed shift across')
     ap.add_argument('--shift-y3', type=float, help='3x: override the computed shift down')
+    ap.add_argument('--vertical', action='store_true', help='the game windows of the vertical games')
     ap.add_argument('--dither', action='store_true', help='Floyd-Steinberg dithering (default: the nearest colour)')
     ap.add_argument('--fill', default='000000', help='RRGGBB outside the picture and under its transparency')
     ap.add_argument('--preview', help='a PNG with the four backplanes (the game window grey)')
     a = ap.parse_args()
+    if a.vertical:
+        GAME.update(GAME_VERTICAL)
 
     fill = tuple(int(a.fill[i:i + 2], 16) for i in (0, 2, 4))
     picture = load_picture(a.picture)

@@ -231,7 +231,7 @@ void __time_critical_func() dma_handler_VGA() {
                         for (int i = k; i--;) *out++ = c;
                     }
                 }
-                for (int u = BACKPLANE_W - left; u < BACKPLANE_W; u++) {
+                for (int u = left + k * w / 2; u < BACKPLANE_W; u++) { // 3x, vertical: 83 cells left, 84 right
                     const uint8_t c = (uint8_t)current_palette[bp[u]];
                     *out++ = c;
                     *out++ = c;

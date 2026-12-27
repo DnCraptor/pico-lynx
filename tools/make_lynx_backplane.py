@@ -10,7 +10,17 @@ TV-SOFT part (384 x 240 cells; the HDMI/VGA part is its columns 32..351):
 
 2x: the whole console, its grips narrower than the real ones - the real
 console is 3 screens wide and would not fit.  3x: the middle of it, with the
-buttons beside the screen.  The parts and their places are those of the
+buttons beside the screen.
+
+Vertical games: the console held turned to the left (its D-pad side down),
+
+    make_lynx_backplane.py --vertical v2x.png v3x.png
+    make_lxbp.py --vertical v2x.png --picture3 v3x.png --scale-x 0.25 --scale-y 0.25 \\
+        -o ../drivers/graphics/lynx-black-vertical.lxbp
+
+(the firmware turns it by 180 degrees for the games held the other way).
+
+The parts and their places are those of the
 Lynx II: the D-pad, POWER ON / OFF and the backlight on the left, OPTION 1,
 PAUSE, OPTION 2, the speaker and the two pairs of A and B on the right.
 
@@ -44,12 +54,15 @@ NARROW = 'I1'
 
 
 class Canvas:
-    def __init__(self):
+    def __init__(self, vertical=False):
+        self.vertical = vertical  # turned to the left: the right side of the console is up
         self.w, self.h = W * S, H * S
         self.rows = [bytearray(self.w * 3) for _ in range(self.h)]
 
     def poly(self, points, colour):
         """fill a polygon (even-odd); colour: (r, g, b) or a function of y"""
+        if self.vertical:
+            points = [(y, -x) for x, y in points]
         pts = [((x + W / 2) * S, (y + H / 2) * S) for x, y in points]
         y0 = max(0, math.floor(min(y for _, y in pts)))
         y1 = min(self.h, math.ceil(max(y for _, y in pts)) + 1)
@@ -177,8 +190,10 @@ def logo(c, x, y, h, colour):
             (1 - k * 1.35, h), (.5, h * .67), (k * 1.35, h), (0, h), (.5 - k * .72, h / 2)])
 
 
-def draw(g):
-    c = Canvas()
+def draw(g, vertical=False):
+    c = Canvas(vertical)
+    if vertical:  # only slivers of these are left at the screen edges
+        g = {k: v for k, v in g.items() if k not in ('pad', 'fire', 'slots')}
     top, bottom = g['top'], g['bottom']
 
     # the grips: taller than the middle part, their outer sides curved
@@ -268,10 +283,14 @@ LYNX_3X = dict(
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.exit('make_lynx_backplane.py lynx2x.png lynx3x.png')
-    draw(LYNX_2X).png(sys.argv[1])
-    draw(LYNX_3X).png(sys.argv[2])
+    args = sys.argv[1:]
+    vertical = '--vertical' in args
+    if vertical:
+        args.remove('--vertical')
+    if len(args) != 2:
+        sys.exit('make_lynx_backplane.py [--vertical] lynx2x.png lynx3x.png')
+    draw(LYNX_2X, vertical).png(args[0])
+    draw(LYNX_3X, vertical).png(args[1])
 
 
 if __name__ == '__main__':

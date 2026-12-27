@@ -104,7 +104,7 @@ void graphics_set_hmix(const uint8_t* mix12, const uint8_t* base);
  * Full has none).  backplane_cells: 320x240 cells of 2x2 pixels of the
  * 640x480 screen (a TV field line is a cell row), video palette slots.  The
  * game window (cells): 2x - 160x102 from row 69, 3x - 240x153 from row 43,
- * centred across.
+ * centred across; a vertical game: 102x160 from row 40, 153x240.
  * TV-SOFT: 384 cells across - a PAL field line is wider than 4:3 of its 240
  * lines (~383 cells, NTSC ~321). */
 #if SOFTTV
@@ -118,7 +118,13 @@ enum backplane_skin_t {
     BACKPLANE_LYNX_BLACK,
     BACKPLANE_CUSTOM,
 };
-void graphics_set_backplane(bool on, enum graphics_scale_t scale, enum backplane_skin_t skin);
+enum backplane_turn_t { // how the console is held
+    BACKPLANE_HORIZONTAL,
+    BACKPLANE_TURNED_LEFT,  // its right side is up
+    BACKPLANE_TURNED_RIGHT, // its left side is up
+};
+void graphics_set_backplane(bool on, enum graphics_scale_t scale, enum backplane_skin_t skin,
+                            enum backplane_turn_t turn);
 /* a loaded one: fill backplane_buffer() with colour numbers 0..31, then show it */
 #define BACKPLANE_LOADED_COLORS 32
 uint8_t* backplane_buffer(void);

@@ -1,3 +1,7 @@
+# v2.2.7
+
+- The backplane around the vertical games too: a Lynx held upright, to the side the game is held (RP2350, 2x and 3x)
+
 # v2.2.6
 
 - RP2350 with a QSPI PSRAM: the cartridges are loaded there, as in pico-nes and pico-gameboy, and not written to the flash; after power off or a reset a cartridge is chosen anew

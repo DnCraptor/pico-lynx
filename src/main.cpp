@@ -1463,9 +1463,10 @@ static int8_t lxbp_shown_scale = -1; // the scale the custom cells hold (-1: non
 
 static void apply_backplane() {
     const auto scale = game_scale();
-    // its window is for the horizontal picture: none around a vertical game
-    const bool on = settings.backplane && scale != GRAPHICS_SCALE_STRETCH && rotation_now == ROTATION_OFF;
-    if (on && settings.backplane_skin == BACKPLANE_CUSTOM) {
+    const bool on = settings.backplane && scale != GRAPHICS_SCALE_STRETCH;
+    // the window of a file is for the horizontal picture: the built-in Lynx,
+    // held as the game wants it, around a vertical game
+    if (on && settings.backplane_skin == BACKPLANE_CUSTOM && rotation_now == ROTATION_OFF) {
         if (lxbp_shown_scale == (int8_t)scale && backplane_cells) return;
         if (lxbp_load(scale)) {
             lxbp_shown_scale = (int8_t)scale;
@@ -1473,7 +1474,9 @@ static void apply_backplane() {
         }
     }
     lxbp_shown_scale = -1;
-    graphics_set_backplane(on, scale, BACKPLANE_LYNX_BLACK);
+    graphics_set_backplane(on, scale, BACKPLANE_LYNX_BLACK,
+                           rotation_now == ROTATION_LEFT ? BACKPLANE_TURNED_LEFT
+                           : rotation_now == ROTATION_RIGHT ? BACKPLANE_TURNED_RIGHT : BACKPLANE_HORIZONTAL);
 }
 
 static bool lxbp_commit_install() {
@@ -1531,7 +1534,7 @@ static void lxbp_try_install(const char* path) {
             settings.backplane_skin = BACKPLANE_LYNX_BLACK;
     }
     // read again by the next game picture (the file may have changed)
-    graphics_set_backplane(false, GRAPHICS_SCALE_2X, BACKPLANE_LYNX_BLACK);
+    graphics_set_backplane(false, GRAPHICS_SCALE_2X, BACKPLANE_LYNX_BLACK, BACKPLANE_HORIZONTAL);
     lxbp_shown_scale = -1;
     draw_text(message, window_x + 1, window_y + 2, installed ? 10 : 13, 1);
     sleep_ms(2000);
@@ -1940,9 +1943,10 @@ static bool menu_item_available(const MenuItem &item, const bool running) {
         return running && rom_size;
 #if BACKPLANE
     // the picture is around 2x and 3x only; CUSTOM needs an installed file
-    if (item.value == &settings.backplane) return settings.screen_scale != GRAPHICS_SCALE_STRETCH;
+    // and is for the horizontal games
+    if (item.value == &settings.backplane) return game_scale() != GRAPHICS_SCALE_STRETCH;
     if (item.value == &settings.backplane_skin)
-        return settings.backplane && settings.screen_scale != GRAPHICS_SCALE_STRETCH;
+        return settings.backplane && game_scale() != GRAPHICS_SCALE_STRETCH;
 #endif
 #if VGA || HDMI
     if (item.value == &settings.gray_level)

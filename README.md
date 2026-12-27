@@ -100,10 +100,10 @@ buffers). VGA, HDMI and TV-SOFT: Screen 2x (320x204), 3x (480x306) or Full
 
 Vertical games (Klax, Gauntlet, Raiden, NFL Football, Lexis, Centipede) are
 turned upright, together with the D-pad: 2x (204x320) or 3x (306x480, also
-for Full) without the backplane, 1.5x (153x240) on TFT and TV. "Rotation:
-Auto" knows them by the CRC32 of the cartridge and else takes the rotation
-of the `.lnx` header; OFF, Left (counter-clockwise) and Right (clockwise) are
-for the running cartridge, another one starts with Auto.
+for Full), 1.5x (153x240) on TFT and TV; the backplane is turned too.
+"Rotation: Auto" knows them by the CRC32 of the cartridge and else takes the
+rotation of the `.lnx` header; OFF, Left (counter-clockwise) and Right
+(clockwise) are for the running cartridge, another one starts with Auto.
 
 ## Backplane (RP2350)
 On RP2350 builds with VGA, HDMI or TV-SOFT a picture of a handheld is drawn
@@ -116,9 +116,15 @@ window is 160x102 cells from row 69 at 2x and 240x153 cells from row 43 at
 (`sd-card/LYNX/lynx-black.lxbp`, packed into the firmware at build time with
 Python 3) is a Lynx II, the front as far as it fits around the game at 2x
 and the panel around the screen at 3x; `tools/make_lynx_backplane.py` draws
-the two pictures. A `.lxbp` selected in
-the browser is copied to `/.config/lynx/backplane.lxbp` and becomes "Skin:
-CUSTOM"; delete that file to have the built-in one only.
+the two pictures. A `.lxbp` selected in the browser is copied to
+`/.config/lynx/backplane.lxbp` and becomes "Skin: CUSTOM"; delete that file to
+have the built-in one only.
+
+Around a vertical game it is the same Lynx held upright
+(`drivers/graphics/lynx-black-vertical.lxbp`; the windows are 102x160 cells
+from row 40 at 2x and 153x240 at 3x), turned by 180 degrees for the games held
+the other way. "Skin: CUSTOM" has it too: a file has the horizontal windows
+only.
 
 ## Cartridges
 `.lnx` images (and the headerless `.lyx`), `.o` / `.com` homebrew. On an

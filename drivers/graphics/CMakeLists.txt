@@ -25,7 +25,9 @@ if("PICO_RP2350=1" IN_LIST backplane_platform_defines AND NOT TFT AND (HDMI OR N
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     # the built-in Lynx backplanes (tools/make_lynx_backplane.py, tools/make_lxbp.py)
     set(backplane_dir "${PROJECT_SOURCE_DIR}/sd-card/LYNX")
-    set(backplane_assets "${backplane_dir}/lynx-black.lxbp")
+    # of every skin: the horizontal one, the one of the vertical games
+    set(backplane_assets "${backplane_dir}/lynx-black.lxbp"
+                         "${CMAKE_CURRENT_LIST_DIR}/lynx-black-vertical.lxbp")
     set(backplane_generator "${PROJECT_SOURCE_DIR}/tools/embed_lxbp.py")
     set(backplane_header "${CMAKE_CURRENT_BINARY_DIR}/backplane_skins.h")
     add_custom_command(OUTPUT "${backplane_header}"
