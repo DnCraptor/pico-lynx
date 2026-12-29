@@ -50,6 +50,47 @@ Boards: Murmulator 1.x and 2.0 (RP2040, RP2350), Olimex RP2040-PICO-PC
 TV-SOFT, TV, TFT. The version is set once, `PICO_LYNX_VERSION` in
 `CMakeLists.txt`.
 
+# Builds
+
+A release has a file for every line of this table and every video and sound
+output in it: `<prefix>-lynx-<video>-<sound>-<version>.uf2`.
+
+| Prefix | Board | Chip | Video | Sound |
+|---|---|---|---|---|
+| `m1p1` | Murmulator 1.x | RP2040 | HDMI, VGA, TV, TV-SOFT, TFT-ST7789, TFT-ILI9341 | I2S, I2S-CS4334, PWM |
+| `m1p2` | Murmulator 1.x | RP2350 | the same | I2S, I2S-CS4334, PWM |
+| `m2p1` | Murmulator 2.0 | RP2040 | HDMI, VGA, TFT-ST7789, TFT-ILI9341 | I2S, I2S-CS4334, PWM |
+| `m2p2` | Murmulator 2.0 | RP2350 | the same | I2S, I2S-CS4334, PWM |
+| `PCp1` | Olimex RP2040-PICO-PC | RP2040 | HDMI | PWM |
+| `PCp2` | Olimex RP2040-PICO-PC | RP2350 | HDMI | PWM |
+| `z0p2` | Waveshare RP2350-PiZero | RP2350B | HDMI | I2S, I2S-CS4334, PWM |
+
+- I2S: TDA1387, PCM5102A. I2S-CS4334: a DAC with a master clock (CS4334,
+  CS4344), it gets the clock on the BCLK pin. PWM: no DAC.
+- `.m1p2` and `.m2p2` files (RP2350, I2S and PWM) are for m1p2-launcher, which
+  starts them at 0x10010000; do not flash them by BOOTSEL.
+- One build is chosen by the `set(...)` lines of `CMakeLists.txt`,
+  `PICO_BOARD` and `PICO_PLATFORM`; releases use the recorded launcher
+  revision (`-DLAUNCHER_FOLLOW_MAIN=OFF`).
+
+# TODO
+
+Not in the releases:
+
+- Murmulator 2.0 with TV and TV-SOFT: these builds compile, but the picture
+  goes to the pins of Murmulator 1.x (`TV_BASE_PIN` is 6 in `drivers/tv/tv.h`
+  and `drivers/tv-software/tv-software.h`). Here GPIO 6..11 are the SD card,
+  the PSRAM and the sound, the video connector is on 12..19. pico-launcher has
+  the same constant, so the launcher inside the firmware needs the fix too.
+- Olimex RP2040-PICO-PC with VGA, TV, TV-SOFT and TFT: they do not build,
+  pico-launcher has only HDMI for this board.
+- Waveshare RP2350-PiZero with VGA, TV, TV-SOFT and TFT: the board has only an
+  HDMI connector. `CMakeLists.txt` makes an HDMI build of the first three, and
+  the board file has no pins for a TFT.
+
+To do in `CMakeLists.txt`: the second `set(I2S ON)` also acts on the PICO-PC,
+whose audio jack is PWM; for that board it has to be commented out.
+
 # Controls
 
 NES/Dendy/SNES gamepads (either port), USB gamepads (XInput, DualShock 4 /

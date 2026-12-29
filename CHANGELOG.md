@@ -1,5 +1,7 @@
 # v2.2.10
 
+First release since v2.1.3, for wide testing: builds for every supported board, video and sound output (README, "Builds"). TV and TV-SOFT on Murmulator 2.0 are not in it (README, "TODO").
+
 - A damaged cartridge image can no longer hang the emulator: when its program never starts the display, the menu, the browser and the keys work as in any game, and "No picture: damaged ROM?" is shown after a while
 - Nor can a lost program get out of the memory of the Lynx: sprites past its end, a program counter past its end, a loader with a wrong block count and a wrong bank size in the .lnx header
 - Sprites without an end and sprite lists closed in a ring are stopped after half a second of the Lynx
@@ -50,6 +52,10 @@
 - No palettes: Palette, Link palette to game, Unlink all sticky game palettes and F6..F9 are gone, the colours are the console's
 - The built-in backplane is a Lynx II
 
+# v2.2.1
+
+- The default build is Murmulator 2.0, RP2350, HDMI, I2S
+
 # v2.2.0
 
 - pico-launcher Common: the file browser, SD, keyboard, NES/SNES/USB pads and I2C joysticks; the embedded Resident (RP2040, RP2350), UF2 handoff, Return to launcher
@@ -58,6 +64,11 @@
 - Screen 2x / 3x / Full (4x) on VGA, HDMI, TV-SOFT; Gray lines on VGA / HDMI; the backplane (.lxbp) on RP2350
 - Cartridge EEPROM saved in /.config/lynx/<cartridge>.eep (its type was not taken from the header)
 - Video and audio drivers of pico-gameboy (clock changes at run time, Olimex PICO-PC, Waveshare RP2350-PiZero)
+
+# v2.1.3
+
+- Murmulator 2.0 (RP2040, RP2350)
+- Builds for m1p2-launcher; the settings are saved; more keys and buttons; Pico SDK 2.1.1
 
 # v1.0.0
 
