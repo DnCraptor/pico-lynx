@@ -89,7 +89,17 @@
       pixel_width=mHSIZACUM.Byte.High;
       mHSIZACUM.Byte.High=0;
 
-      for(int hloop=0;hloop<pixel_width;hloop++)
+      // pico-lynx: the way up to the screen in one step
+      int hloop=0;
+      if(!onscreen && (hoff<0 || hoff>=HANDY_SCREEN_WIDTH))
+      {
+         hloop=pixel_width;
+         if(hoff<0) { if(hsign>0 && hloop>-hoff) hloop=-hoff; }
+         else if(hsign<0 && hloop>hoff-(HANDY_SCREEN_WIDTH-1)) hloop=hoff-(HANDY_SCREEN_WIDTH-1);
+         hoff+=hsign*hloop;
+      }
+
+      for(;hloop<pixel_width;hloop++)
       {
          // Draw if onscreen but break loop on transition to offscreen
          if(hoff>=0 && hoff<HANDY_SCREEN_WIDTH)

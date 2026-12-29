@@ -78,6 +78,10 @@ typedef uint32_t ULONG2;
 #define HANDY_AUDIO_FRAME_SAMPLES               512
 #define HANDY_AUDIO_BUFFER_LENGTH               (HANDY_AUDIO_FRAME_SAMPLES*2)
 
+// The longest UpdateFrame() in system clocks, whatever the program does: the
+// sound of it fits the buffer (43.8 Hz; the games run at 50 Hz and more)
+#define HANDY_FRAME_CYCLES_MAX                  ((HANDY_AUDIO_FRAME_SAMPLES-8)*HANDY_AUDIO_SAMPLE_PERIOD)
+
 #ifdef SDL_PATCH
 //#define HANDY_AUDIO_BUFFER_SIZE               4096    // Needed for SDL 8bit MONO
 //#define HANDY_AUDIO_BUFFER_SIZE               8192    // Needed for SDL STEREO 8bit
@@ -116,6 +120,7 @@ extern ULONG2    gThrottleMaxPercentage;
 extern ULONG2    gThrottleLastTimerCount;
 extern ULONG2    gThrottleNextCycleCheckpoint;
 extern ULONG2    gEndOfFrame;
+extern ULONG2    gFrameLimit;
 extern ULONG2    gTimerCount;
 extern ULONG2    gRenderFrame;
 
@@ -201,7 +206,7 @@ class CSystem : public CSystemBase
       bool ContextSave(LSS_FILE *fp);
       bool ContextLoad(LSS_FILE *fp);
       void SaveEEPROM(void);
-      void UpdateFrame(bool draw);
+      bool UpdateFrame(bool draw);
 
       //
       // CPU
@@ -259,7 +264,7 @@ class CSystem : public CSystemBase
          }
          else {                           // FFFA-FFFF Vector area
             if ((mMemMapReg & 0x8) == 0)
-               return mBiosVectors[addr - 0xFFFA];
+               return mBiosVectors[addr & 7];
          }
 
          return mRamPointer[addr];
@@ -300,7 +305,7 @@ class CSystem : public CSystemBase
 
       UBYTE         mMemMapReg;
       UBYTE         *mRamPointer;
-      UBYTE         mBiosVectors[0x8];
+      UBYTE         mBiosVectors[0x8];  // FFF8-FFFF
       UBYTE         mBiosRom[0x200];
 };
 

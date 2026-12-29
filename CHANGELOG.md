@@ -1,3 +1,9 @@
+# v2.2.10
+
+- A damaged cartridge image can no longer hang the emulator: when its program never starts the display, the menu, the browser and the keys work as in any game, and "No picture: damaged ROM?" is shown after a while
+- Nor can a lost program get out of the memory of the Lynx: sprites past its end, a program counter past its end, a loader with a wrong block count and a wrong bank size in the .lnx header
+- Sprites without an end and sprite lists closed in a ring are stopped after half a second of the Lynx
+
 # v2.2.9
 
 - HDMI, 3x: the monitor lost the picture. The pixels shared by two colours had more ones than zeros or fewer on the wire; now every one of them is balanced, as in the other modes

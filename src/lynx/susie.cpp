@@ -708,7 +708,7 @@ ULONG2 CSusie::PaintSprites(void)
                      break;
                   }
 
-                  if(mSPRDOFF.Word==0) {		// End of sprite
+                  if(mSPRDOFF.Word==0 || mCycles>SPRITES_CYCLES_MAX) {		// End of sprite
                      loop=4;		// Halt the quad loop
                      break;
                   }
@@ -961,7 +961,7 @@ ULONG2 CSusie::PaintSprites(void)
                   // If 1 == next quad, ==0 end of sprite, anyways its END OF LINE
 
                   if(mSPRDOFF.Word==1) break;	// End of quad
-                  if(mSPRDOFF.Word==0) {		// End of sprite
+                  if(mSPRDOFF.Word==0 || mCycles>SPRITES_CYCLES_MAX) {		// End of sprite
                      loop=4;		// Halt the quad loop
                      break;
                   }
@@ -1027,13 +1027,11 @@ ULONG2 CSusie::PaintSprites(void)
       //		}
 
       // Check sprcount for looping SCB, random large number chosen
-      if(sprcount>4096) {
-         // Stop the system, otherwise we may just come straight back in.....
-         gSystemHalt=TRUE;
-         // Display warning message
-         log_printf("CSusie:PaintSprites(): Single draw sprite limit exceeded (>4096). The SCB is most likely looped back on itself. Reset/Exit is recommended\n");
-         // Signal error to the caller
-         return 0;
+      if(sprcount>4096 || mCycles>SPRITES_CYCLES_MAX) {
+         // pico-lynx: the CPU sleeps for the work done, not for none: else the
+         // program starts the same sprites again without any time passing
+         TRACE_SUSIE0("PaintSprites() limit exceeded, the SCB is most likely looped back on itself");
+         break;
       }
    }
    // Fudge factor to fix many flickering issues, also the keypress

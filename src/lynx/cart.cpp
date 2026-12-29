@@ -83,6 +83,20 @@ static const struct { ULONG2 crc; UBYTE rotation; } vertical_games[] = {
    { 0x689f31a4, CART_ROTATE_RIGHT }, // Raiden
 };
 
+// pico-lynx: the cartridge has 256 blocks of 256 ... 2048 bytes.  Anything else
+// in the header (or an odd image without one): by the size of the image
+static bool page_size_valid(UWORD pages)
+{
+   return pages == 0 || pages == 0x100 || pages == 0x200 || pages == 0x400 || pages == 0x800;
+}
+
+static UWORD page_size_of(ULONG2 size)
+{
+   UWORD pages = 0x100;
+   while (pages < 0x800 && (ULONG2)pages << 8 < size) pages <<= 1;
+   return pages;
+}
+
 CCart::CCart(UBYTE *gamedata, ULONG2 gamesize)
 {
    TRACE_CART1("CCart() called with %s",gamefile);
@@ -124,6 +138,8 @@ CCart::CCart(UBYTE *gamedata, ULONG2 gamesize)
          if (game.crc == mCRC32) mFileHeader.rotation = game.rotation;
       gCPUBootAddress = 0;
    }
+   if (!page_size_valid(mFileHeader.page_size_bank0)) mFileHeader.page_size_bank0 = page_size_of(gamesize);
+   if (!page_size_valid(mFileHeader.page_size_bank1)) mFileHeader.page_size_bank1 = 0;
 
    switch(mFileHeader.page_size_bank0) {
       case 0x000:
@@ -150,9 +166,6 @@ CCart::CCart(UBYTE *gamedata, ULONG2 gamesize)
          mMaskBank0=0x07ffff;
          mShiftCount0=11;
          mCountMask0=0x7ff;
-         break;
-      default:
-         log_printf("Invalid bank0 size (0x%03X).\n", mFileHeader.page_size_bank0);
          break;
    }
    TRACE_CART1("CCart() - Bank0 = $%06x",mMaskBank0);
@@ -186,9 +199,6 @@ CCart::CCart(UBYTE *gamedata, ULONG2 gamesize)
          mShiftCount1=11;
          mCountMask1=0x7ff;
          break;
-      default:
-         log_printf("Invalid bank1 size (0x%03X).\n", mFileHeader.page_size_bank1);
-         break;
    }
    TRACE_CART1("CCart() - Bank1 = $%06x",mMaskBank1);
 
@@ -208,7 +218,7 @@ CCart::CCart(UBYTE *gamedata, ULONG2 gamesize)
    if (!gamedata)
       return;
 
-   log_printf("Cart name='%s', crc32=%08X, bank0=%d, bank1=%d\n",
+   log_printf("Cart name='%.32s', crc32=%08X, bank0=%d, bank1=%d\n",
       mFileHeader.cartname, mCRC32, mMaskBank0+1, mMaskBank1+1);
 
    // TODO: the following code to read the banks is not very nice .. should be reworked

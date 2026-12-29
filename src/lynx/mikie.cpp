@@ -982,7 +982,7 @@ inline ULONG2 CMikie::DisplayRenderLine(void)
          case MIKIE_ROTATE_L:
             for(loop=0;loop<HANDY_SCREEN_WIDTH/2;loop++)
             {
-               source=mpRamPointer[mLynxAddr];
+               source=mpRamPointer[(UWORD)mLynxAddr];
                if(mDISPCTL_Flip)
                {
                   mLynxAddr--;
@@ -1005,7 +1005,7 @@ inline ULONG2 CMikie::DisplayRenderLine(void)
 			case MIKIE_ROTATE_R:
             for(loop=0;loop<HANDY_SCREEN_WIDTH/2;loop++)
             {
-               source=mpRamPointer[mLynxAddr];
+               source=mpRamPointer[(UWORD)mLynxAddr];
                if(mDISPCTL_Flip)
                {
                   mLynxAddr--;
@@ -1028,7 +1028,7 @@ inline ULONG2 CMikie::DisplayRenderLine(void)
 			default:
             for(loop=0;loop<HANDY_SCREEN_WIDTH/2;loop++)
             {
-               source=mpRamPointer[mLynxAddr];
+               source=mpRamPointer[(UWORD)mLynxAddr];
                if(mDISPCTL_Flip)
                {
                   mLynxAddr--;
@@ -1723,7 +1723,7 @@ void CMikie::Poke(ULONG2 addr, UBYTE data)
             case 0xFE19+3: mSystem.HLE_BIOS_FE19(); break;
             case 0xFE4A+3: mSystem.HLE_BIOS_FE4A(); break;
             case 0xFF80+3: mSystem.HLE_BIOS_FF80(); break;
-            default: log_printf("BIOS: Missing function $%04X\n", mSystem.mCpu->GetPC());
+            default: TRACE_MIKIE1("BIOS: Missing function $%04X", mSystem.mCpu->GetPC()); break;
          }
          break;
       case (GREEN0&0xff):
@@ -2285,6 +2285,7 @@ inline void __time_critical_func(CMikie::Update)(void)
    if(gSystemCycleCount>0xf0000000) {
       gSystemCycleCount-=0x80000000;
       gThrottleNextCycleCheckpoint-=0x80000000;
+      gFrameLimit-=0x80000000;
       gAudioLastUpdateCycle-=0x80000000;
       mTIM_0_LAST_COUNT-=0x80000000;
       mTIM_1_LAST_COUNT-=0x80000000;
@@ -2305,7 +2306,9 @@ inline void __time_critical_func(CMikie::Update)(void)
       }
    }
 
-   gNextTimerEvent=0xffffffff;
+   // pico-lynx: the limit of UpdateFrame() is an event as the timers are: it
+   // costs nothing between them, and a CPU asleep without any timer gets there
+   gNextTimerEvent=gFrameLimit;
 
    //
    // Check if the CPU needs to be woken up from sleep mode
@@ -2319,7 +2322,7 @@ inline void __time_critical_func(CMikie::Update)(void)
          gSystemCPUSleep_Saved=FALSE;
          gCPUWakeupTime=0;
       } else {
-         if(gCPUWakeupTime>gSystemCycleCount) gNextTimerEvent=gCPUWakeupTime;
+         if(gCPUWakeupTime<gNextTimerEvent) gNextTimerEvent=gCPUWakeupTime;
       }
    }
 

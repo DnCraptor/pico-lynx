@@ -280,6 +280,7 @@ class C65C02
          if(gSystemCPUSleep) return;
 
          // Fetch opcode
+         mPC&=0xffff; // pico-lynx: a lost program walks over the end of the memory
          mOpcode=CPU_PEEK(mPC);
          TRACE_CPU2("Update() PC=$%04x, Opcode=%02x",mPC,mOpcode);
          mPC++;
@@ -1757,7 +1758,8 @@ class C65C02
 
       inline void xILLEGAL(void)
       {
-         log_printf("CPU: Illegal opcode $%02x at PC=$%04x.\n", mOpcode, mPC);
+         // pico-lynx: no log_printf(), a lost program runs into these all the time
+         TRACE_CPU2("Illegal opcode $%02x at PC=$%04x.", mOpcode, mPC);
       }
 
    private:

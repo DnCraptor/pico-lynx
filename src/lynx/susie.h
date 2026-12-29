@@ -70,6 +70,10 @@ class CSystem;
 
 #define SPR_RDWR_CYC	3
 
+// pico-lynx: the longest work of the sprite engine, half a second: a lost
+// program gives it sprites without an end
+#define SPRITES_CYCLES_MAX	8000000
+
 //
 // Define button values
 //
@@ -335,7 +339,7 @@ typedef struct
 // going through the system object, much faster
 //
 #define RAM_PEEK(m)             (mRamPointer[(m)])
-#define RAM_PEEKW(m)            (mRamPointer[(m)]+(mRamPointer[(m)+1]<<8))
+#define RAM_PEEKW(m)            (mRamPointer[(m)]+(mRamPointer[(UWORD)((m)+1)]<<8))
 #define RAM_POKE(m1,m2)         {mRamPointer[(m1)]=(m2);}
 
 #define MY_GET_BITS(retval_bits, bits) \
@@ -433,7 +437,7 @@ class CSusie : public CLynxBase
    };
 
    inline void WritePixel(ULONG2 hoff, ULONG2 pixel) {
-      ULONG2 scr_addr= mLineBaseAddress + (hoff >> 1);
+      ULONG2 scr_addr= (UWORD)(mLineBaseAddress + (hoff >> 1)); // the buffer may end after FFFF
       UBYTE dest=RAM_PEEK(scr_addr);
 
       if(!(hoff&0x01)) {
@@ -452,7 +456,7 @@ class CSusie : public CLynxBase
    }
 
    inline ULONG2 ReadPixel(ULONG2 hoff) {
-      UBYTE data=RAM_PEEK(mLineBaseAddress+(hoff>>1));
+      UBYTE data=RAM_PEEK((UWORD)(mLineBaseAddress+(hoff>>1)));
 
       // Increment cycle count for the read/modify/write
       mCycles+=SPR_RDWR_CYC;
@@ -461,7 +465,7 @@ class CSusie : public CLynxBase
    }
 
    inline void WriteCollision(ULONG2 hoff, ULONG2 pixel) {
-      ULONG2 col_addr= mLineCollisionAddress + (hoff >> 1);
+      ULONG2 col_addr= (UWORD)(mLineCollisionAddress + (hoff >> 1));
       UBYTE dest=RAM_PEEK(col_addr);
 
       if(!(hoff&0x01)) {
@@ -480,7 +484,7 @@ class CSusie : public CLynxBase
    }
 
    inline ULONG2 ReadCollision(ULONG2 hoff) {
-      UBYTE data=RAM_PEEK(mLineCollisionAddress+(hoff>>1));
+      UBYTE data=RAM_PEEK((UWORD)(mLineCollisionAddress+(hoff>>1)));
 
       // Increment cycle count for the read/modify/write
       mCycles+=SPR_RDWR_CYC;

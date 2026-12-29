@@ -75,6 +75,7 @@ ULONG2   gThrottleMaxPercentage=100;
 ULONG2   gThrottleLastTimerCount=0;
 ULONG2   gThrottleNextCycleCheckpoint=0;
 ULONG2   gEndOfFrame=0;
+ULONG2   gFrameLimit=0; // pico-lynx: UpdateFrame() returns at this cycle at the latest
 ULONG2   gTimerCount=0;
 ULONG2   gRenderFrame=1;
 
@@ -183,12 +184,14 @@ CSystem::CSystem(UBYTE* rom, size_t rom_size, long displayformat, long samplerat
    }
 
    // Vectors
-   mBiosVectors[0] = 0x00;
-   mBiosVectors[1] = 0x30;
-   mBiosVectors[2] = 0x80;
-   mBiosVectors[3] = 0xFF;
-   mBiosVectors[4] = 0x80;
+   mBiosVectors[0] = 0xFF;
+   mBiosVectors[1] = 0xFF;
+   mBiosVectors[2] = 0x00; // NMI
+   mBiosVectors[3] = 0x30;
+   mBiosVectors[4] = 0x80; // reset
    mBiosVectors[5] = 0xFF;
+   mBiosVectors[6] = 0x80; // IRQ
+   mBiosVectors[7] = 0xFF;
 
    // Regain some memory before initializing the rest
    // free(filedata);
@@ -262,6 +265,10 @@ void CSystem::HLE_BIOS_FE4A(void)
 
    buff[0]=mCart->Peek0();
    int blockcount = 0x100 -  buff[0];
+   if (blockcount > 5) { // pico-lynx: not a loader (a damaged image or a lost program)
+      blockcount = 5;
+      buff[0] = 0x100 - 5;
+   }
 
    for (int i = 1; i < 1+51*blockcount; ++i) { // first encrypted loader
       buff[i] = mCart->Peek0();
@@ -280,6 +287,10 @@ void CSystem::HLE_BIOS_FE4A(void)
    mCpu->GetRegs(regs);
    regs.PC=0x0200;
    mCpu->SetRegs(regs);
+
+   // pico-lynx: a lot of work in no Lynx time, a lost program does it again and
+   // again: let UpdateFrame() return
+   gNextTimerEvent=gFrameLimit=gSystemCycleCount;
 }
 
 void CSystem::HLE_BIOS_FF80(void)
@@ -292,6 +303,8 @@ void CSystem::Reset(void)
 {
    gSystemCycleCount=0;
    gNextTimerEvent=0;
+   gFrameLimit=0;
+   gCPUWakeupTime=0;
    gCPUBootAddress=0;
    gBreakpointHit=FALSE;
    gSingleStepMode=FALSE;
@@ -299,6 +312,7 @@ void CSystem::Reset(void)
    gSystemIRQ=FALSE;
    gSystemNMI=FALSE;
    gSystemCPUSleep=FALSE;
+   gSystemCPUSleep_Saved=FALSE;
    gSystemHalt=FALSE;
 
    gThrottleLastTimerCount=0;
@@ -441,16 +455,23 @@ bool CSystem::ContextLoad(LSS_FILE *fp)
    return status;
 }
 
-void __time_critical_func(CSystem::UpdateFrame)(bool draw)
+// pico-lynx: up to the end of the frame (true), but not longer than
+// HANDY_FRAME_CYCLES_MAX.  The end of the frame comes from the display timers
+// and these belong to the program: while it loads, or for good when it is lost,
+// there is none.  Then false: the frame goes on in the next call.
+bool __time_critical_func(CSystem::UpdateFrame)(bool draw)
 {
    gEndOfFrame = FALSE;
    gRenderFrame = draw;
+   gFrameLimit = gSystemCycleCount + HANDY_FRAME_CYCLES_MAX;
+   if(gNextTimerEvent>gFrameLimit) gNextTimerEvent=gFrameLimit;
 
    while(gEndOfFrame != TRUE)
    {
       if(gSystemCycleCount>=gNextTimerEvent)
       {
          mMikie->Update();
+         if(gSystemCycleCount>=gFrameLimit) break;
       }
 
       mCpu->Update();
@@ -470,6 +491,7 @@ void __time_critical_func(CSystem::UpdateFrame)(bool draw)
          gSystemCycleCount=gNextTimerEvent;
       }
    }
+   return gEndOfFrame == TRUE;
 }
 
 #ifdef _LYNXDBG

@@ -796,6 +796,12 @@ static const uint16_t demo_seconds[] = { 15, 30, 45, 60, 120, 180, 300, 600 };
 static char osd_text[40];
 static volatile uint8_t osd_len = 0;
 
+/* The display timers belong to the program of the cartridge: a damaged image
+   may never start them.  Calls of UpdateFrame() since the last complete frame,
+   23 ms of the Lynx each; Lexis loads for 256 of them. */
+static unsigned frame_missing = 0;
+#define FRAME_MISSING_MAX 700u
+
 static void osd_set(const char *text) {
     if (!text || !text[0]) {
         osd_len = 0;
@@ -825,7 +831,9 @@ static void osd_update() {
     char text[sizeof(osd_text)];
     text[0] = '\0';
     const uint64_t now = time_us_64();
-    if (demo_active && demo_game_started_at) {
+    if (frame_missing >= FRAME_MISSING_MAX) {
+        snprintf(text, sizeof(text), "No picture: damaged ROM?");
+    } else if (demo_active && demo_game_started_at) {
         const uint8_t idx = settings.demo_duration < count_of(demo_seconds) ? settings.demo_duration : 0;
         const uint64_t duration_us = (uint64_t)demo_seconds[idx] * 1000000ull;
         const uint64_t elapsed = now - demo_game_started_at;
@@ -2336,15 +2344,51 @@ static bool __noinline start_game() {
     else replay_stop();
     replay_start_mode = REPLAY_START_NONE;
     osd_set(nullptr);
+    frame_missing = 0;
     pause_input_resync();
     graphics_game_mode();
     return true;
 }
 
+/* No complete frame: the program loads, or it is lost and there will be none */
+static void run_frame_missing() {
+    if (frame_missing > FRAME_MISSING_MAX) return;
+#if !(VGA || HDMI || SOFTTV)
+    if (frame_missing == FRAME_MISSING_MAX) { // the OSD needs a frame: an empty one
+        memset(frames[frame_back], 0, LYNX_H * LYNX_W);
+        frame_banks[frame_back].banks = 0;
+        frame_banks[frame_back].vertical = false;
+        osd_draw((uint8_t *)frames[frame_back], LYNX_W, LYNX_H);
+        frame_complete();
+        gPrimaryFrameBuffer = (UBYTE *)frames[frame_back];
+    }
+#endif
+    ++frame_missing;
+}
+
+/* The sound since the last call, each sample once and in order.  Waiting for
+   the end of the previous block paces the emulation: a frame lasts as long as
+   on the console, at any frame rate the game has set (60, 75 Hz). */
+static void run_sound() {
+    const uint16_t samples = (uint16_t)(gAudioBufferPointer / 2);
+    gAudioBufferPointer = 0;
+    if (frame_missing > 1) { // a silent cartridge loads as fast as it can
+        uint16_t i = 0;
+        while (i < samples * 2 && !audio_buffer[i]) ++i;
+        if (i == samples * 2) return;
+    }
+    i2s_dma_write(&i2s_config, audio_buffer, samples);
+}
+
 /* One frame of the Lynx: drawn into the back buffer, then handed to the
    render core with its colour banks; the sound of the frame to the DAC */
 static void run_frame() {
-    lynx->UpdateFrame(true);
+    if (!lynx->UpdateFrame(true)) {
+        run_frame_missing();
+        run_sound();
+        return;
+    }
+    frame_missing = 0;
     frame_banks_t &fb = frame_banks[frame_back];
     const CMikie *mikie = lynx->mMikie;
     fb.vertical = mikie->IsRotated();
@@ -2355,13 +2399,7 @@ static void run_frame() {
 #endif
     frame_complete();
     gPrimaryFrameBuffer = (UBYTE *)frames[frame_back];
-
-    // The samples of this frame, each once and in order.  Waiting for the end
-    // of the previous frame's sound paces the emulation: a frame lasts as long
-    // as on the console, at any frame rate the game has set (60, 75 Hz).
-    const uint16_t samples = (uint16_t)(gAudioBufferPointer / 2);
-    gAudioBufferPointer = 0;
-    i2s_dma_write(&i2s_config, audio_buffer, samples);
+    run_sound();
 }
 
 #if PICO_RP2350
@@ -2549,7 +2587,8 @@ int main() {
                 else if (ctrlPressed) save();
             }
 
-            frame_input();
+            // a movie has the buttons of the complete frames
+            if (!frame_missing || replay_mode == REPLAY_OFF) frame_input();
             run_frame();
             if (++eeprom_frames >= 300) { // the EEPROM every 5 s, when it changed
                 eeprom_frames = 0;
