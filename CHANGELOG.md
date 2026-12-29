@@ -1,3 +1,7 @@
+# v2.2.11
+
+- Builds: only the `.uf2` and, for I2S, only the TDA1387; `m1p2launcher` (`.m1p2`, `.m2p2`) and `I2S_CS4334` are marked as obsolete. The firmware is that of v2.2.10
+
 # v2.2.10
 
 First release since v2.1.3, for wide testing: builds for every supported board, video and sound output (README, "Builds"). TV and TV-SOFT on Murmulator 2.0 are not in it (README, "TODO").

@@ -38,7 +38,8 @@ What is already in the top flash is found first:
 | Murmulator OS / MOS2 | it is kept; run the `.uf2` from the OS or by BOOTSEL |
 | something else | Lynx asks; without a "Yes" nothing is written |
 
-The `m1p2launcher` build carries no launcher: it is made to be started by one.
+The `m1p2launcher` build (`.m1p2`, `.m2p2`) carries no launcher. It is obsolete:
+only the `.uf2` is built and used.
 "Return to launcher" is offered only when a launcher started this firmware.
 
 A cartridge in flash never reaches the last 260 KB of the chip (the launcher
@@ -57,18 +58,16 @@ output in it: `<prefix>-lynx-<video>-<sound>-<version>.uf2`.
 
 | Prefix | Board | Chip | Video | Sound |
 |---|---|---|---|---|
-| `m1p1` | Murmulator 1.x | RP2040 | HDMI, VGA, TV, TV-SOFT, TFT-ST7789, TFT-ILI9341 | I2S, I2S-CS4334, PWM |
-| `m1p2` | Murmulator 1.x | RP2350 | the same | I2S, I2S-CS4334, PWM |
-| `m2p1` | Murmulator 2.0 | RP2040 | HDMI, VGA, TFT-ST7789, TFT-ILI9341 | I2S, I2S-CS4334, PWM |
-| `m2p2` | Murmulator 2.0 | RP2350 | the same | I2S, I2S-CS4334, PWM |
+| `m1p1` | Murmulator 1.x | RP2040 | HDMI, VGA, TV, TV-SOFT, TFT-ST7789, TFT-ILI9341 | I2S, PWM |
+| `m1p2` | Murmulator 1.x | RP2350 | the same | I2S, PWM |
+| `m2p1` | Murmulator 2.0 | RP2040 | HDMI, VGA, TFT-ST7789, TFT-ILI9341 | I2S, PWM |
+| `m2p2` | Murmulator 2.0 | RP2350 | the same | I2S, PWM |
 | `PCp1` | Olimex RP2040-PICO-PC | RP2040 | HDMI | PWM |
 | `PCp2` | Olimex RP2040-PICO-PC | RP2350 | HDMI | PWM |
-| `z0p2` | Waveshare RP2350-PiZero | RP2350B | HDMI | I2S, I2S-CS4334, PWM |
+| `z0p2` | Waveshare RP2350-PiZero | RP2350B | HDMI | I2S, PWM |
 
-- I2S: TDA1387, PCM5102A. I2S-CS4334: a DAC with a master clock (CS4334,
-  CS4344), it gets the clock on the BCLK pin. PWM: no DAC.
-- `.m1p2` and `.m2p2` files (RP2350, I2S and PWM) are for m1p2-launcher, which
-  starts them at 0x10010000; do not flash them by BOOTSEL.
+- I2S: TDA1387 (PCM5102A on the PiZero). PWM: no DAC.
+- Obsolete and not built any more: `I2S_CS4334` and `m1p2launcher`.
 - One build is chosen by the `set(...)` lines of `CMakeLists.txt`,
   `PICO_BOARD` and `PICO_PLATFORM`; releases use the recorded launcher
   revision (`-DLAUNCHER_FOLLOW_MAIN=OFF`).

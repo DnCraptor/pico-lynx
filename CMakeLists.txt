@@ -32,9 +32,10 @@ include(pico_sdk_import.cmake)
 project(lynx C CXX ASM)
 # one place for the version: menu footer (PICO_PROGRAM_VERSION_STRING),
 # binary info and the output file name
-set(PICO_LYNX_VERSION "2.2.10")
+set(PICO_LYNX_VERSION "2.2.11")
 
-option(I2S "Enable I2S sound" OFF)
+option(I2S "Enable I2S sound" OFF) # TDA1387
+# obsolete, not built any more: the I2S builds are for the TDA1387
 option(I2S_CS4334 "Enable I2S CS4334 sound" OFF)
 option(VGA "Enable VGA" OFF)
 option(TFT "Enable TFT display" OFF)
@@ -43,10 +44,11 @@ option(HDMI "Enable HDMI display" OFF)
 option(TV "Enable TV composite output" OFF)
 option(SOFTTV "Enable TV soft composite output" OFF)
 if( ${PICO_PLATFORM} MATCHES "rp2350" )
+# obsolete, not used any more (.m1p2 / .m2p2 files): only the .uf2 is built
 option(m1p2launcher "Enable m1p2-launcher support" OFF)
 endif()
 
-#set(m1p2launcher ON)
+#set(m1p2launcher ON) # obsolete, see above
 if (NOT ${PICO_BOARD} MATCHES "olimex-pico-pc") # the PICO-PC audio jack is PWM
 set(I2S ON)
 endif()
