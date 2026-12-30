@@ -1,0 +1,75 @@
+{
+  "$schema": "https://raw.githubusercontent.com/rh1tech/frank-firmware/main/schema/firmware.schema.json",
+  "schema": 1,
+  "slug": "pico-lynx",
+  "name": "pico-lynx",
+  "category": "console",
+  "authors": [
+    "DnCraptor",
+    "xrip"
+  ],
+  "psram": "optional",
+  "audio": [
+    "I2S",
+    "PWM"
+  ],
+  "text": {
+    "en": {
+      "excerpt": "Atari Lynx, with save states, input recording, the exact colours of the console and a picture of the handheld around the game.",
+      "summary": "An Atari Lynx emulator based on Handy. Put the games (.lnx, .lyx, .o, .com) on the SD card and choose one in the browser. On an RP2350 board with a QSPI PSRAM the cartridge is loaded there; without it, into flash.",
+      "highlights": [
+        "HDMI, VGA, a TV or a TFT display, depending on the file.",
+        "The picture at 2x, 3x or on the whole screen; vertical games are turned upright together with the D-pad.",
+        "On RP2350 with HDMI, VGA or TV-SOFT, a picture of the handheld around the game, or your own picture.",
+        "Eight save slots, quick save and load from the gamepad; input recording and playback; the EEPROM of the cartridges is kept on the SD card.",
+        "Demo mode: the games of a folder one after another.",
+        "PS/2 and USB keyboards, NES, SNES, USB and I2C gamepads.",
+        "The CPU and flash clocks are set in the menu."
+      ]
+    },
+    "ru": {
+      "excerpt": "Atari Lynx: сохранения, запись ввода, точные цвета консоли и изображение приставки вокруг игры.",
+      "summary": "Эмулятор Atari Lynx на основе Handy. Игры (.lnx, .lyx, .o, .com) кладутся на SD-карту и выбираются в браузере. На плате с RP2350 и QSPI PSRAM картридж загружается в неё, иначе во флеш.",
+      "highlights": [
+        "HDMI, VGA, телевизор или TFT-дисплей, смотря какой файл.",
+        "Картинка в масштабе 2x, 3x или на весь экран; вертикальные игры поворачиваются вместе с крестовиной.",
+        "На RP2350 с HDMI, VGA или TV-SOFT вокруг игры рисуется приставка или своя картинка.",
+        "Восемь ячеек сохранения, быстрые сохранение и загрузка с геймпада; запись и воспроизведение ввода; EEPROM картриджей хранится на SD-карте.",
+        "Демо: игры из папки одна за другой.",
+        "Клавиатуры PS/2 и USB, геймпады NES, SNES, USB и I2C.",
+        "Частоты процессора и флеша меняются в меню."
+      ]
+    }
+  },
+  "screenshots": [
+    "screens/1.png"
+  ],
+  "entries": [
+    {
+      "id": "pico-lynx",
+      "title": "Atari Lynx",
+      "description": "Atari Lynx games from the SD card, with save states, input recording and the exact colours of the console.",
+      "controls": "Arrows, Z: A, X: B, Enter: Option 2, Backspace: Option 1, Space: Pause. Enter+Backspace: menu.",
+      "cover": "cover.png",
+      "launcher": false
+    }
+  ],
+  "files": [
+    {
+      "match": "*-TV-*",
+      "video": "Composite (TV)"
+    },
+    {
+      "match": "*-TV-SOFT-*",
+      "video": "Composite (TV-SOFT)"
+    },
+    {
+      "match": "*-TFT-ST7789-*",
+      "video": "TFT ST7789"
+    },
+    {
+      "match": "*-TFT-ILI9341-*",
+      "video": "TFT ILI9341"
+    }
+  ]
+}
