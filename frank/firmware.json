@@ -57,11 +57,11 @@
   "files": [
     {
       "match": "*-TV-*",
-      "video": "Composite (TV)"
+      "video": "TV (RGB)"
     },
     {
       "match": "*-TV-SOFT-*",
-      "video": "Composite (TV-SOFT)"
+      "video": "Composite"
     },
     {
       "match": "*-TFT-ST7789-*",
